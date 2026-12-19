@@ -3,3 +3,4 @@
 *.db
 *.wav
 __pycache__/
+/memory/
