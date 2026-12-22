@@ -1,0 +1,159 @@
+"""Non-secret TOML configuration and environment secret loading for Jarvis v0.2."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+import os
+from pathlib import Path
+import tomllib
+from typing import Any
+
+from dotenv import load_dotenv
+
+DEFAULT_CONFIG_PATH = Path("config.toml")
+EXAMPLE_CONFIG_PATH = Path("config.example.toml")
+
+VALID_STT_BACKENDS = {"handy", "groq"}
+VALID_TTS_BACKENDS = {"kokoro", "edge"}
+VALID_LLM_PROVIDERS = {"gemini"}
+
+
+@dataclass(frozen=True)
+class HotkeyConfig:
+    voice: str = "<alt>+b"
+    snapshot: str = "<alt>+s"
+    cancel: str = "<alt>+x"
+
+
+@dataclass(frozen=True)
+class SttConfig:
+    backend: str = "handy"
+    language: str = "en"
+    sample_rate: int = 16_000
+
+
+@dataclass(frozen=True)
+class TtsConfig:
+    backend: str = "kokoro"
+    voice: str = "af_heart"
+
+
+@dataclass(frozen=True)
+class LlmConfig:
+    provider: str = "gemini"
+    model: str = "gemini-hydrogen"
+    max_steps: int = 6
+
+
+@dataclass(frozen=True)
+class MemoryConfig:
+    db_path: Path = Path("memory/conversations.db")
+    profile_path: Path = Path("memory/profile.md")
+    recent_turns: int = 10
+
+
+@dataclass(frozen=True)
+class JarvisConfig:
+    hotkeys: HotkeyConfig = field(default_factory=HotkeyConfig)
+    stt: SttConfig = field(default_factory=SttConfig)
+    tts: TtsConfig = field(default_factory=TtsConfig)
+    llm: LlmConfig = field(default_factory=LlmConfig)
+    memory: MemoryConfig = field(default_factory=MemoryConfig)
+
+
+def _section(raw: dict[str, Any], name: str) -> dict[str, Any]:
+    value = raw.get(name, {})
+    if not isinstance(value, dict):
+        raise ValueError(f"Config section [{name}] must be a TOML table.")
+    return value
+
+
+def _validate(cfg: JarvisConfig) -> JarvisConfig:
+    if cfg.stt.backend not in VALID_STT_BACKENDS:
+        raise ValueError(
+            f"Unsupported stt.backend {cfg.stt.backend!r}; expected one of {sorted(VALID_STT_BACKENDS)}."
+        )
+    if cfg.stt.sample_rate <= 0:
+        raise ValueError("stt.sample_rate must be positive.")
+    if cfg.tts.backend not in VALID_TTS_BACKENDS:
+        raise ValueError(
+            f"Unsupported tts.backend {cfg.tts.backend!r}; expected one of {sorted(VALID_TTS_BACKENDS)}."
+        )
+    if cfg.llm.provider not in VALID_LLM_PROVIDERS:
+        raise ValueError(
+            f"Unsupported llm.provider {cfg.llm.provider!r}; expected one of {sorted(VALID_LLM_PROVIDERS)}."
+        )
+    if not cfg.llm.model.strip():
+        raise ValueError("llm.model must not be empty.")
+    if cfg.llm.max_steps <= 0:
+        raise ValueError("llm.max_steps must be positive.")
+    if cfg.memory.recent_turns < 0:
+        raise ValueError("memory.recent_turns must be non-negative.")
+    return cfg
+
+
+def load_config(config_path: Path | None = None) -> JarvisConfig:
+    """Load and validate non-secret settings from TOML.
+
+    If `config_path` is omitted, reads `config.toml` if present, else `config.example.toml`.
+    If `config_path` is explicitly passed and missing, raises FileNotFoundError.
+    """
+    if config_path is not None:
+        target = config_path
+        if not target.exists():
+            raise FileNotFoundError(f"Config file not found: {target}")
+    elif DEFAULT_CONFIG_PATH.exists():
+        target = DEFAULT_CONFIG_PATH
+    elif EXAMPLE_CONFIG_PATH.exists():
+        target = EXAMPLE_CONFIG_PATH
+    else:
+        return _validate(JarvisConfig())
+
+    with target.open("rb") as handle:
+        raw = tomllib.load(handle)
+
+    hotkeys_raw = _section(raw, "hotkeys")
+    stt_raw = _section(raw, "stt")
+    tts_raw = _section(raw, "tts")
+    llm_raw = _section(raw, "llm")
+    memory_raw = _section(raw, "memory")
+
+    defaults = JarvisConfig()
+    cfg = JarvisConfig(
+        hotkeys=HotkeyConfig(
+            voice=str(hotkeys_raw.get("voice", defaults.hotkeys.voice)),
+            snapshot=str(hotkeys_raw.get("snapshot", defaults.hotkeys.snapshot)),
+            cancel=str(hotkeys_raw.get("cancel", defaults.hotkeys.cancel)),
+        ),
+        stt=SttConfig(
+            backend=str(stt_raw.get("backend", defaults.stt.backend)),
+            language=str(stt_raw.get("language", defaults.stt.language)),
+            sample_rate=int(stt_raw.get("sample_rate", defaults.stt.sample_rate)),
+        ),
+        tts=TtsConfig(
+            backend=str(tts_raw.get("backend", defaults.tts.backend)),
+            voice=str(tts_raw.get("voice", defaults.tts.voice)),
+        ),
+        llm=LlmConfig(
+            provider=str(llm_raw.get("provider", defaults.llm.provider)),
+            model=str(llm_raw.get("model", defaults.llm.model)),
+            max_steps=int(llm_raw.get("max_steps", defaults.llm.max_steps)),
+        ),
+        memory=MemoryConfig(
+            db_path=Path(memory_raw.get("db_path", defaults.memory.db_path)),
+            profile_path=Path(memory_raw.get("profile_path", defaults.memory.profile_path)),
+            recent_turns=int(memory_raw.get("recent_turns", defaults.memory.recent_turns)),
+        ),
+    )
+    return _validate(cfg)
+
+
+def load_secret(env_var: str, dotenv_path: Path | None = None) -> str:
+    """Load a required secret from `.env` or process environment; fail loudly if missing."""
+    load_dotenv(dotenv_path=dotenv_path)
+    value = os.getenv(env_var, "").strip()
+    if not value:
+        raise RuntimeError(
+            f"Missing required secret {env_var}. Set {env_var} in .env or environment variables."
+        )
+    return value

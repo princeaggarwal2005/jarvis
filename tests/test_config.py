@@ -1,0 +1,74 @@
+"""Offline unit tests for TOML configuration and environment secret loading."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+import tempfile
+import tomllib
+import unittest
+from unittest.mock import patch
+
+from app.config import EXAMPLE_CONFIG_PATH, load_config, load_secret
+
+
+class ConfigTests(unittest.TestCase):
+    def test_example_config_loads_cleanly(self) -> None:
+        cfg = load_config(EXAMPLE_CONFIG_PATH)
+        self.assertEqual(cfg.hotkeys.voice, "<alt>+b")
+        self.assertEqual(cfg.hotkeys.snapshot, "<alt>+s")
+        self.assertEqual(cfg.stt.backend, "handy")
+        self.assertEqual(cfg.stt.sample_rate, 16_000)
+        self.assertEqual(cfg.tts.backend, "kokoro")
+        self.assertEqual(cfg.llm.provider, "gemini")
+        self.assertEqual(cfg.llm.max_steps, 6)
+        self.assertEqual(cfg.memory.db_path, Path("memory/conversations.db"))
+
+    def test_partial_toml_overrides_keep_other_defaults(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            custom_path = Path(tmp_dir) / "config.toml"
+            custom_path.write_text(
+                '[llm]\nmax_steps = 3\n\n[tts]\nbackend = "edge"\n',
+                encoding="utf-8",
+            )
+            cfg = load_config(custom_path)
+            self.assertEqual(cfg.llm.max_steps, 3)
+            self.assertEqual(cfg.tts.backend, "edge")
+            self.assertEqual(cfg.stt.backend, "handy")  # untouched default
+
+    def test_missing_explicit_config_path_raises(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            missing = Path(tmp_dir) / "does_not_exist.toml"
+            with self.assertRaises(FileNotFoundError):
+                load_config(missing)
+
+    def test_invalid_values_and_malformed_toml_fail_loudly(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            bad_backend = Path(tmp_dir) / "bad_backend.toml"
+            bad_backend.write_text('[stt]\nbackend = "whisper_magic"\n', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_config(bad_backend)
+
+            bad_steps = Path(tmp_dir) / "bad_steps.toml"
+            bad_steps.write_text("[llm]\nmax_steps = 0\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_config(bad_steps)
+
+            broken_syntax = Path(tmp_dir) / "broken.toml"
+            broken_syntax.write_text("[llm\nmax_steps = 2\n", encoding="utf-8")
+            with self.assertRaises(tomllib.TOMLDecodeError):
+                load_config(broken_syntax)
+
+    def test_load_secret_reads_temp_dotenv_and_fails_when_missing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            env_file = Path(tmp_dir) / ".env"
+            env_file.write_text("TEST_JARVIS_KEY=super-secret-value\n", encoding="utf-8")
+
+            with patch.dict(os.environ, {}, clear=True):
+                self.assertEqual(load_secret("TEST_JARVIS_KEY", dotenv_path=env_file), "super-secret-value")
+                with self.assertRaises(RuntimeError):
+                    load_secret("MISSING_JARVIS_KEY", dotenv_path=env_file)
+
+
+if __name__ == "__main__":
+    unittest.main()

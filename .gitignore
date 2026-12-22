@@ -1,5 +1,7 @@
 .venv/
 .env
+config.toml
+plan.md
 *.db
 *.wav
 __pycache__/

@@ -1,0 +1,27 @@
+# Jarvis v0.2 non-secret configuration template.
+# Copy this file to `config.toml` (gitignored) to customize settings locally.
+# Store API keys ONLY in `.env` — never put secrets in TOML files.
+
+[hotkeys]
+voice = "<alt>+b"
+snapshot = "<alt>+s"
+cancel = "<alt>+x"
+
+[stt]
+backend = "handy"          # "handy" (offline Parakeet EN) or "groq"
+language = "en"
+sample_rate = 16000
+
+[tts]
+backend = "kokoro"         # "kokoro" (offline CPU) or "edge"
+voice = "af_heart"
+
+[llm]
+provider = "gemini"
+model = "gemini-hydrogen"  # Verified against live Gemini API in Step 3
+max_steps = 6
+
+[memory]
+db_path = "memory/conversations.db"
+profile_path = "memory/profile.md"
+recent_turns = 10
