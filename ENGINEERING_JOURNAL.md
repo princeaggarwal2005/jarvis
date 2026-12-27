@@ -9,8 +9,9 @@
 ## Resume-Ready Highlights (XYZ Format)
 
 - **Live Incremental Offline STT:** Reduced post-speech transcription wait time by **75% (1.70 s → 0.43 s for a 3 s tail, and < 0.01 s after a ≥ 500 ms pause)** with **0 MB GPU VRAM** and **0 disk I/O**, by streaming `32 ms` PortAudio PCM frames into a single-worker Silero VAD (`0.32 ms`/frame) + int8 Parakeet TDT 0.6B ONNX pipeline with rolling buffer reclamation.
+- **Interruptible Pipelined Offline TTS:** Cut Time-to-First-Audio (TTFA) on multi-sentence replies by **53% (7.94 s → 3.71 s on a 23.4 s paragraph, 2.1× faster)** with **≤ 50 ms mid-sentence cancellation** and **0 MB GPU VRAM**, by building a streaming sentence splitter (`iter_sentences`), bounded producer/player pipeline (`Queue(maxsize=2)`), and `50 ms` (`1,200`-sample) `sounddevice` abortable playback over CPU-only Kokoro-82M ONNX (`2.7–2.9×` real-time).
 - **Pause-Safe Real-Time Audio Architecture:** Eliminated mid-thought voice cutoffs and audio callback dropouts across unlimited thinking pauses, by decoupling acoustic clause detection (Silero VAD with hysteresis + `500 ms` silence hold) from explicit push-to-finish turn boundaries (`Alt+B` / `Alt+X`) across a lock-free `queue.Queue` boundary.
-- **Clean Architecture & Automated Isolation:** Prevented legacy coupling during the v0.1 → v0.2 cascaded voice pipeline rewrite with **53/53 passing offline unit tests (1.8 s runtime)**, by sealing v0.1 behind a git tag and enforcing zero legacy imports via AST-based static unit tests.
+- **Clean Architecture & Automated Isolation:** Prevented legacy coupling during the v0.1 → v0.2 cascaded voice pipeline rewrite with **62/62 passing offline unit tests (2.0 s runtime)**, by sealing v0.1 behind a git tag and enforcing zero legacy imports via AST-based static unit tests.
 - **Barge-In Voice Playback & Local-First Memory (v0.1):** Enabled sub-`50 ms` speech interruption and inspectable cross-session memory across restarts, by slicing `24 kHz` PCM playback into `50 ms` (`2,400 B`) interruptible chunks and persisting conversation history in SQLite alongside user-editable Markdown facts (`memory/profile.md`).
 
 ---
@@ -74,10 +75,43 @@ Stop-time batch transcription leaves the CPU idle while the user speaks and paus
 
 ---
 
+### 4. v0.2 Step 2 — Interruptible Pipelined Offline TTS (`Kokoro-82M`)
+**Problem:**
+Synthesizing an entire multi-sentence LLM answer before starting playback forces long silent waits (nearly 8 seconds for a 3-sentence paragraph on CPU), while monolithic `sd.play(...)` calls prevent clean sentence pipelining and immediate mid-sentence cancellation. Unofficial cloud TTS endpoints (Edge TTS) add network latency and break unpredictably.
+
+**Solution (`app/voice/tts.py`):**
+1. **Single streaming sentence splitter (`iter_sentences`):** Consumes any `Iterable[str]` (a static string in Step 2, or live Gemini token chunks in Step 3), yields each sentence immediately on `.` / `?` / `!` + whitespace or `\n`, preserves decimals/versions/file paths (`3.14`, `v0.2`, `app/voice/tts.py`), filters non-alphanumeric fragments (preventing empty-phoneme crashes), and safely splits >350-char clauses under Kokoro's 510-phoneme limit.
+2. **CPU-only Kokoro-82M ONNX (`KokoroTts`):** Explicitly constructs `onnxruntime.InferenceSession(..., providers=["CPUExecutionProvider"])` via `Kokoro.from_session(...)` (`0 MB` GPU VRAM) and atomically caches `kokoro-v1.0.onnx` (`~310 MB`) + `voices-v1.0.bin` (`~28 MB`) in `~/.cache/jarvis/kokoro` on first run.
+3. **Pipelined producer + `50 ms` interruptible `AudioPlayer`:**
+   - Producer thread synthesizes Sentence `N+1` while `AudioPlayer` writes Sentence `N` in **`50 ms` (`1,200`-sample) `24 kHz float32` slices** with a `Queue(maxsize=2)` backpressure bound.
+   - Pressing `Alt+X` sets a shared `threading.Event`: `AudioPlayer` calls `stream.abort()` within `≤ 50 ms` to flush OS audio buffers immediately, and `Speaker` drains the bounded queue before joining the worker so cancellation can never deadlock on a full queue.
+
+#### Measured Improvement: Batch Paragraph TTS vs. Pipelined Sentence Streaming
+
+*Benchmark method: Measured locally on CPU (`CPUExecutionProvider`, `kokoro-v1.0.onnx` FP32 + `voices-v1.0.bin`, voice `af_heart`, `speed=1.0`, warm after `1.68 s` model load).*
+
+| Metric | Before (Batch Whole Paragraph) | After (Pipelined Sentence Stream) | Improvement |
+| --- | --- | --- | --- |
+| **TTFA on 3-sentence paragraph (`23.40 s` audio)** | `7.94 s` | `3.71 s` (Sentence 1: `9.83 s` audio) | **53% faster TTFA (2.1× speedup)** |
+| **Inter-sentence gap during playback** | N/A | `0 s` synthesis wait (Sentence 2+ pre-rendered during S1) | **Hidden behind playback** |
+| **Synthesis throughput on CPU** | `2.9×` real-time | `2.7×` real-time (`1.68 s` one-time load) | Faster than real-time on CPU |
+| **Mid-sentence cancel latency (`Alt+X`)** | Waits / blocks full clip | **≤ 50 ms** (`1,200`-sample slice + `stream.abort()`) | Instant speech interruption |
+| **GPU VRAM footprint** | `0 MB` | `0 MB` (`CPUExecutionProvider`) | Preserves full 4 GB RTX 2050 VRAM |
+| **Automated offline test suite** | 53 tests | **62 tests (`2.05 s`, 100% offline)** | Covers streaming split, `50 ms` abort, backpressure |
+
+*Observed latency note for Step 3 tuning:* Because FP32 Kokoro runs at ~`2.7×` real-time on CPU, opening with a long first sentence still takes ~`2.8–3.7 s` before audio starts. When we wire live Gemini streaming in Step 3, we can benchmark **short opening sentences** and optionally compare **`kokoro-v1.0.int8.onnx` (~110 MB)** for even lower TTFA.
+
+#### Interview Deep-Dive Talking Points
+- **Why one `iter_sentences(chunks)` generator instead of separate batch and streaming splitters?** Passing `[full_text]` or a live LLM token stream uses the exact same incremental buffer, avoiding duplicate logic (`AGENTS.md` Rule 16) while letting Step 3 plug directly into Step 2 with zero rewrite.
+- **How do you prevent deadlock when cancelling a bounded producer/consumer queue (`maxsize=2`)?** A naive `queue.put(item)` blocks forever if the consumer aborts on `cancel_event` while the queue is full. Using a timed `put(..., timeout=0.05)` loop checking `cancel_event` plus draining the queue before `worker.join()` guarantees clean, deadlock-free shutdown.
+- **Why `stream.abort()` on cancel vs. `stream.stop()` on normal finish?** `stop()` drains buffered audio so the last syllable isn't clipped; `abort()` drops buffered OS frames immediately so `Alt+X` cuts off speech with zero trailing tail.
+
+---
+
 ## Upcoming Milestones (To Be Logged With Real Measurements)
 
-- [ ] **Step 2 — Interruptible Offline TTS (`Kokoro-82M`):** Measure time-to-first-audio (TTFA), real-time factor on CPU, 0 VRAM usage, and mid-sentence cancel latency.
-- [ ] **Step 3 — Core/Shell Brain Loop (`Gemini` + Existing Memory):** Measure end-to-end voice-to-voice latency breakdown (STT tail + LLM TTFT + TTS TTFA).
+- [x] **Step 2 — Interruptible Offline TTS (`Kokoro-82M`):** Logged above (`53%` TTFA reduction, `≤ 50 ms` cancel, `0 MB` VRAM, `62/62` offline tests).
+- [ ] **Step 3 — Core/Shell Brain Loop (`Gemini` + Existing Memory):** Measure end-to-end voice-to-voice latency breakdown (STT tail + LLM TTFT + TTS TTFA) and evaluate first-sentence TTFA tuning (prompt pacing / INT8 Kokoro option).
 - [ ] **Step 4 — "Eyes" Mode (Region Crop + Quarantined Read-Only Vision):** Document prompt-injection quarantine invariant & DPI-accurate crop verification.
 - [ ] **Step 5 — Native Tool-Calling Harness:** Document Pydantic schema validation, `max_steps` cap, and honest error contracts.
 - [ ] **Step 6 — First MCP Plugin (`Glowfin`):** Document stdio JSON-RPC lifecycle and disk-verified `file:line` grounding.
