@@ -13,7 +13,7 @@ from dotenv import load_dotenv
 DEFAULT_CONFIG_PATH = Path("config.toml")
 EXAMPLE_CONFIG_PATH = Path("config.example.toml")
 
-VALID_STT_BACKENDS = {"handy", "groq"}
+VALID_STT_BACKENDS = {"parakeet", "groq"}
 VALID_TTS_BACKENDS = {"kokoro", "edge"}
 VALID_LLM_PROVIDERS = {"gemini"}
 
@@ -27,7 +27,10 @@ class HotkeyConfig:
 
 @dataclass(frozen=True)
 class SttConfig:
-    backend: str = "handy"
+    backend: str = "parakeet"
+    model: str = "nemo-parakeet-tdt-0.6b-v2"
+    quantization: str = "int8"
+    model_path: str = ""
     language: str = "en"
     sample_rate: int = 16_000
 
@@ -73,6 +76,8 @@ def _validate(cfg: JarvisConfig) -> JarvisConfig:
         raise ValueError(
             f"Unsupported stt.backend {cfg.stt.backend!r}; expected one of {sorted(VALID_STT_BACKENDS)}."
         )
+    if not cfg.stt.model.strip():
+        raise ValueError("stt.model must not be empty.")
     if cfg.stt.sample_rate <= 0:
         raise ValueError("stt.sample_rate must be positive.")
     if cfg.tts.backend not in VALID_TTS_BACKENDS:
@@ -127,6 +132,9 @@ def load_config(config_path: Path | None = None) -> JarvisConfig:
         ),
         stt=SttConfig(
             backend=str(stt_raw.get("backend", defaults.stt.backend)),
+            model=str(stt_raw.get("model", defaults.stt.model)),
+            quantization=str(stt_raw.get("quantization", defaults.stt.quantization)),
+            model_path=str(stt_raw.get("model_path", defaults.stt.model_path)),
             language=str(stt_raw.get("language", defaults.stt.language)),
             sample_rate=int(stt_raw.get("sample_rate", defaults.stt.sample_rate)),
         ),

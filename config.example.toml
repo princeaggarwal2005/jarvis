@@ -8,7 +8,10 @@ snapshot = "<alt>+s"
 cancel = "<alt>+x"
 
 [stt]
-backend = "handy"          # "handy" (offline Parakeet EN) or "groq"
+backend = "parakeet"       # "parakeet" (offline CPU via onnx-asr) or "groq"
+model = "nemo-parakeet-tdt-0.6b-v2"
+quantization = "int8"      # "int8" (fast & lean on CPU) or "" (full precision)
+model_path = ""            # optional local model folder override (empty = auto-cache)
 language = "en"
 sample_rate = 16000
 

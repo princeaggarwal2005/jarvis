@@ -17,7 +17,9 @@ class ConfigTests(unittest.TestCase):
         cfg = load_config(EXAMPLE_CONFIG_PATH)
         self.assertEqual(cfg.hotkeys.voice, "<alt>+b")
         self.assertEqual(cfg.hotkeys.snapshot, "<alt>+s")
-        self.assertEqual(cfg.stt.backend, "handy")
+        self.assertEqual(cfg.stt.backend, "parakeet")
+        self.assertEqual(cfg.stt.model, "nemo-parakeet-tdt-0.6b-v2")
+        self.assertEqual(cfg.stt.quantization, "int8")
         self.assertEqual(cfg.stt.sample_rate, 16_000)
         self.assertEqual(cfg.tts.backend, "kokoro")
         self.assertEqual(cfg.llm.provider, "gemini")
@@ -34,7 +36,7 @@ class ConfigTests(unittest.TestCase):
             cfg = load_config(custom_path)
             self.assertEqual(cfg.llm.max_steps, 3)
             self.assertEqual(cfg.tts.backend, "edge")
-            self.assertEqual(cfg.stt.backend, "handy")  # untouched default
+            self.assertEqual(cfg.stt.backend, "parakeet")  # untouched default
 
     def test_missing_explicit_config_path_raises(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

@@ -1,5 +1,8 @@
 google-genai==3.11.1
+huggingface-hub==2.8.0
 numpy==2.5.5
+onnx-asr==0.13.0
+onnxruntime==1.32.0
 pynput==1.8.2
 python-dotenv==1.2.4
 sounddevice==0.5.6
