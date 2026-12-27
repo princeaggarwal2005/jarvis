@@ -19,6 +19,7 @@ Act as a patient senior engineer, pair programmer and tutor. Your goal is to hel
 13. **Make memory inspectable.** Separate conversation history from durable personal memory. Do not silently save every utterance as a permanent fact.
 14. **Permission enforcement belongs in code.** Prompts are not security boundaries. Future tools must have explicit scopes and confirmation gates for consequential actions.
 15. **Maintain project knowledge.** Update README.md, ARCHITECTURE.md, DECISIONS.md and LEARNING_LOG.md when relevant.
+16. **No dead or speculative code.** Do not keep unused code, legacy fallbacks, or unrequested abstractions in the repo. Keep the codebase clean and logical so every line of code has a clear reason to exist.
 
 ## Required workflow for a feature
 1. Restate the requested behaviour and acceptance criteria.
