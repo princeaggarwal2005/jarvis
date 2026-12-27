@@ -22,6 +22,8 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.stt.quantization, "int8")
         self.assertEqual(cfg.stt.sample_rate, 16_000)
         self.assertEqual(cfg.tts.backend, "kokoro")
+        self.assertEqual(cfg.tts.voice, "af_heart")
+        self.assertAlmostEqual(cfg.tts.speed, 1.0)
         self.assertEqual(cfg.llm.provider, "gemini")
         self.assertEqual(cfg.llm.max_steps, 6)
         self.assertEqual(cfg.memory.db_path, Path("memory/conversations.db"))
@@ -55,6 +57,11 @@ class ConfigTests(unittest.TestCase):
             bad_steps.write_text("[llm]\nmax_steps = 0\n", encoding="utf-8")
             with self.assertRaises(ValueError):
                 load_config(bad_steps)
+
+            bad_speed = Path(tmp_dir) / "bad_speed.toml"
+            bad_speed.write_text("[tts]\nspeed = 3.0\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_config(bad_speed)
 
             broken_syntax = Path(tmp_dir) / "broken.toml"
             broken_syntax.write_text("[llm\nmax_steps = 2\n", encoding="utf-8")

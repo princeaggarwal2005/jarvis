@@ -39,6 +39,9 @@ class SttConfig:
 class TtsConfig:
     backend: str = "kokoro"
     voice: str = "af_heart"
+    speed: float = 1.0
+    model_path: str = ""
+    voices_path: str = ""
 
 
 @dataclass(frozen=True)
@@ -84,6 +87,10 @@ def _validate(cfg: JarvisConfig) -> JarvisConfig:
         raise ValueError(
             f"Unsupported tts.backend {cfg.tts.backend!r}; expected one of {sorted(VALID_TTS_BACKENDS)}."
         )
+    if not cfg.tts.voice.strip():
+        raise ValueError("tts.voice must not be empty.")
+    if not 0.5 <= cfg.tts.speed <= 2.0:
+        raise ValueError(f"tts.speed must be between 0.5 and 2.0, got {cfg.tts.speed}.")
     if cfg.llm.provider not in VALID_LLM_PROVIDERS:
         raise ValueError(
             f"Unsupported llm.provider {cfg.llm.provider!r}; expected one of {sorted(VALID_LLM_PROVIDERS)}."
@@ -141,6 +148,9 @@ def load_config(config_path: Path | None = None) -> JarvisConfig:
         tts=TtsConfig(
             backend=str(tts_raw.get("backend", defaults.tts.backend)),
             voice=str(tts_raw.get("voice", defaults.tts.voice)),
+            speed=float(tts_raw.get("speed", defaults.tts.speed)),
+            model_path=str(tts_raw.get("model_path", defaults.tts.model_path)),
+            voices_path=str(tts_raw.get("voices_path", defaults.tts.voices_path)),
         ),
         llm=LlmConfig(
             provider=str(llm_raw.get("provider", defaults.llm.provider)),

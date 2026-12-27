@@ -109,6 +109,7 @@ class V01IsolationTests(unittest.TestCase):
             Path("app/config.py"),
             Path("app/voice/recorder.py"),
             Path("app/voice/stt.py"),
+            Path("app/voice/tts.py"),
         ]
         for file_path in v02_files:
             tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
