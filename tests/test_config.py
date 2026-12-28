@@ -25,8 +25,13 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.tts.voice, "af_heart")
         self.assertAlmostEqual(cfg.tts.speed, 1.0)
         self.assertEqual(cfg.llm.provider, "gemini")
+        self.assertEqual(cfg.llm.model, "gemini-3.5-flash-lite")
+        self.assertEqual(cfg.llm.thinking_level, "minimal")
+        self.assertAlmostEqual(cfg.llm.timeout_seconds, 20.0)
+        self.assertEqual(cfg.llm.system_prompt_path, Path("prompts/system.md"))
         self.assertEqual(cfg.llm.max_steps, 6)
         self.assertEqual(cfg.memory.db_path, Path("memory/conversations.db"))
+        self.assertEqual(cfg.memory.recent_turns, 20)
 
     def test_partial_toml_overrides_keep_other_defaults(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -62,6 +67,16 @@ class ConfigTests(unittest.TestCase):
             bad_speed.write_text("[tts]\nspeed = 3.0\n", encoding="utf-8")
             with self.assertRaises(ValueError):
                 load_config(bad_speed)
+
+            bad_timeout = Path(tmp_dir) / "bad_timeout.toml"
+            bad_timeout.write_text("[llm]\ntimeout_seconds = 5.0\n", encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_config(bad_timeout)
+
+            bad_thinking = Path(tmp_dir) / "bad_thinking.toml"
+            bad_thinking.write_text('[llm]\nthinking_level = "turbo"\n', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_config(bad_thinking)
 
             broken_syntax = Path(tmp_dir) / "broken.toml"
             broken_syntax.write_text("[llm\nmax_steps = 2\n", encoding="utf-8")

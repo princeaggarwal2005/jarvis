@@ -24,10 +24,13 @@ voices_path = ""           # optional local voices-v1.0.bin override (empty = au
 
 [llm]
 provider = "gemini"
-model = "gemini-hydrogen"  # Verified against live Gemini API in Step 3
+model = "gemini-3.5-flash-lite"       # Fast (~0.7s TTFT with minimal thinking); swap anytime
+thinking_level = "minimal"            # "", "minimal", "low", "medium", or "high"
+timeout_seconds = 20.0                # Hard HTTP timeout (min 10s; fails loudly instead of hanging)
+system_prompt_path = "prompts/system.md"  # Edit this Markdown file directly (reloads every turn)
 max_steps = 6
 
 [memory]
 db_path = "memory/conversations.db"
 profile_path = "memory/profile.md"
-recent_turns = 10
+recent_turns = 20          # Last 20 turns (10 user/assistant exchanges)

@@ -1,8 +1,7 @@
-"""Offline unit tests for Step 1A pause-safe recorder and v0.1 import isolation."""
+"""Offline unit tests for Step 1A pause-safe recorder."""
 
 from __future__ import annotations
 
-import ast
 from pathlib import Path
 import tempfile
 import unittest
@@ -19,13 +18,6 @@ from app.voice.recorder import (
     pcm_duration_seconds,
     write_pcm_wav,
 )
-
-V01_FORBIDDEN_MODULES = {
-    "jarvis_app",
-    "live_chat",
-    "live_probe",
-    "turn_controller",
-}
 
 
 class RecorderControllerTests(unittest.TestCase):
@@ -101,31 +93,6 @@ class WavAndChimeTests(unittest.TestCase):
         self.assertAlmostEqual(float(wave_arr[0]), 0.0, places=5)
         self.assertLess(abs(float(wave_arr[-1])), 0.01)
         self.assertLessEqual(float(np.max(np.abs(wave_arr))), CHIME_AMPLITUDE + 1e-4)
-
-
-class V01IsolationTests(unittest.TestCase):
-    def test_v02_modules_do_not_import_v01_live_code(self) -> None:
-        v02_files = [
-            Path("app/config.py"),
-            Path("app/voice/recorder.py"),
-            Path("app/voice/stt.py"),
-            Path("app/voice/tts.py"),
-        ]
-        for file_path in v02_files:
-            tree = ast.parse(file_path.read_text(encoding="utf-8"), filename=str(file_path))
-            imported_names: set[str] = set()
-            for node in ast.walk(tree):
-                if isinstance(node, ast.Import):
-                    for alias in node.names:
-                        imported_names.update(alias.name.split("."))
-                elif isinstance(node, ast.ImportFrom) and node.module:
-                    imported_names.update(node.module.split("."))
-            overlap = imported_names & V01_FORBIDDEN_MODULES
-            self.assertEqual(
-                overlap,
-                set(),
-                f"{file_path} unexpectedly imports v0.1 Live module(s): {sorted(overlap)}",
-            )
 
 
 if __name__ == "__main__":

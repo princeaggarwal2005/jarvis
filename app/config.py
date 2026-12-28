@@ -16,6 +16,8 @@ EXAMPLE_CONFIG_PATH = Path("config.example.toml")
 VALID_STT_BACKENDS = {"parakeet", "groq"}
 VALID_TTS_BACKENDS = {"kokoro", "edge"}
 VALID_LLM_PROVIDERS = {"gemini"}
+VALID_THINKING_LEVELS = {"", "minimal", "low", "medium", "high"}
+MIN_LLM_TIMEOUT_SECONDS = 10.0
 
 
 @dataclass(frozen=True)
@@ -47,7 +49,10 @@ class TtsConfig:
 @dataclass(frozen=True)
 class LlmConfig:
     provider: str = "gemini"
-    model: str = "gemini-hydrogen"
+    model: str = "gemini-3.5-flash-lite"
+    thinking_level: str = "minimal"
+    timeout_seconds: float = 20.0
+    system_prompt_path: Path = Path("prompts/system.md")
     max_steps: int = 6
 
 
@@ -55,7 +60,7 @@ class LlmConfig:
 class MemoryConfig:
     db_path: Path = Path("memory/conversations.db")
     profile_path: Path = Path("memory/profile.md")
-    recent_turns: int = 10
+    recent_turns: int = 20
 
 
 @dataclass(frozen=True)
@@ -97,6 +102,16 @@ def _validate(cfg: JarvisConfig) -> JarvisConfig:
         )
     if not cfg.llm.model.strip():
         raise ValueError("llm.model must not be empty.")
+    if cfg.llm.thinking_level not in VALID_THINKING_LEVELS:
+        raise ValueError(
+            f"Unsupported llm.thinking_level {cfg.llm.thinking_level!r}; "
+            f"expected one of {sorted(VALID_THINKING_LEVELS)}."
+        )
+    if cfg.llm.timeout_seconds < MIN_LLM_TIMEOUT_SECONDS:
+        raise ValueError(
+            f"llm.timeout_seconds must be at least {MIN_LLM_TIMEOUT_SECONDS:.0f}s "
+            f"(Gemini API minimum deadline), got {cfg.llm.timeout_seconds}."
+        )
     if cfg.llm.max_steps <= 0:
         raise ValueError("llm.max_steps must be positive.")
     if cfg.memory.recent_turns < 0:
@@ -155,6 +170,15 @@ def load_config(config_path: Path | None = None) -> JarvisConfig:
         llm=LlmConfig(
             provider=str(llm_raw.get("provider", defaults.llm.provider)),
             model=str(llm_raw.get("model", defaults.llm.model)),
+            thinking_level=str(
+                llm_raw.get("thinking_level", defaults.llm.thinking_level)
+            ).strip().lower(),
+            timeout_seconds=float(
+                llm_raw.get("timeout_seconds", defaults.llm.timeout_seconds)
+            ),
+            system_prompt_path=Path(
+                llm_raw.get("system_prompt_path", defaults.llm.system_prompt_path)
+            ),
             max_steps=int(llm_raw.get("max_steps", defaults.llm.max_steps)),
         ),
         memory=MemoryConfig(
