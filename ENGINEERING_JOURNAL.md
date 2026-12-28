@@ -8,10 +8,11 @@
 
 ## Resume-Ready Highlights (XYZ Format)
 
+- **End-to-End Voice Pipeline Diagnosis & Tuning (Step 3):** Cut LLM response wait from **~60 s silent hang to `0.69 s – 1.09 s` TTFT (>50× faster)** and eliminated unhandled timeout crashes, by profiling live Gemini endpoints, disabling hidden SDK retries with explicit `HttpOptions` timeouts, switching to `gemini-3.5-flash-lite` (`thinking_level="minimal"`), externalizing live-reloaded prompts (`prompts/system.md`), and adding per-stage pipeline timers (`stt_flush`, `llm_ttft`, `tts_synth_wait`).
 - **Live Incremental Offline STT:** Reduced post-speech transcription wait time by **75% (1.70 s → 0.43 s for a 3 s tail, and < 0.01 s after a ≥ 500 ms pause)** with **0 MB GPU VRAM** and **0 disk I/O**, by streaming `32 ms` PortAudio PCM frames into a single-worker Silero VAD (`0.32 ms`/frame) + int8 Parakeet TDT 0.6B ONNX pipeline with rolling buffer reclamation.
 - **Interruptible Pipelined Offline TTS:** Cut Time-to-First-Audio (TTFA) on multi-sentence replies by **53% (7.94 s → 3.71 s on a 23.4 s paragraph, 2.1× faster)** with **≤ 50 ms mid-sentence cancellation** and **0 MB GPU VRAM**, by building a streaming sentence splitter (`iter_sentences`), bounded producer/player pipeline (`Queue(maxsize=2)`), and `50 ms` (`1,200`-sample) `sounddevice` abortable playback over CPU-only Kokoro-82M ONNX (`2.7–2.9×` real-time).
 - **Pause-Safe Real-Time Audio Architecture:** Eliminated mid-thought voice cutoffs and audio callback dropouts across unlimited thinking pauses, by decoupling acoustic clause detection (Silero VAD with hysteresis + `500 ms` silence hold) from explicit push-to-finish turn boundaries (`Alt+B` / `Alt+X`) across a lock-free `queue.Queue` boundary.
-- **Clean Architecture & Automated Isolation:** Prevented legacy coupling during the v0.1 → v0.2 cascaded voice pipeline rewrite with **62/62 passing offline unit tests (2.0 s runtime)**, by sealing v0.1 behind a git tag and enforcing zero legacy imports via AST-based static unit tests.
+- **Clean Architecture & Automated Isolation:** Prevented legacy coupling during the v0.1 → v0.2 cascaded voice pipeline rewrite with **71/71 passing offline unit tests (2.7 s runtime)**, by sealing v0.1 behind a git tag and enforcing zero legacy imports and zero UI/audio imports in Core via AST-based static unit tests.
 - **Barge-In Voice Playback & Local-First Memory (v0.1):** Enabled sub-`50 ms` speech interruption and inspectable cross-session memory across restarts, by slicing `24 kHz` PCM playback into `50 ms` (`2,400 B`) interruptible chunks and persisting conversation history in SQLite alongside user-editable Markdown facts (`memory/profile.md`).
 
 ---
@@ -108,10 +109,36 @@ Synthesizing an entire multi-sentence LLM answer before starting playback forces
 
 ---
 
+### 5. v0.2 Step 3 — Core/Shell Brain Loop, Timeout Diagnostics & Live Stage Profiling
+**What we built:**
+- Strict **Core / Shell split** (`app/brain/{types,llm,core}.py` vs. `app/main.py`), enforced by AST tests in `tests/test_v02_isolation.py` proving zero v0.1 Live imports and zero UI/audio imports inside `app/brain/` and `app/memory/`.
+- Streaming `TurnStream` plugging directly into Step 2's `Speaker.speak_stream(...)` with one shared `Alt+X` `cancel_event` and atomic SQLite commit (cancelled turns save nothing).
+- User-editable live-reloaded system prompt (`prompts/system.md`) + native `user`/`model` turn history (`memory.recent_turns = 20`) + passive `<user_profile>` injection.
+- Hard HTTP timeout (`HttpOptions(timeout=..., retry_options=attempts=1)`) converting `httpx2.TimeoutException` into explicit `TimeoutError`, plus per-stage live timers on every voice turn.
+
+#### Measured Bottleneck Investigation (Live End-to-End Runs)
+
+*Problem discovered live:* Initial end-to-end test hung for **~60 seconds** with zero feedback. Probing live endpoints with a hard timeout and zero hidden retries isolated the exact causes:
+
+| Model / Stage | Measured Latency | Finding |
+| --- | --- | --- |
+| `gemini-4-helium` (default & `minimal`) | `> 15.0 s` (`ReadTimeout`) | Preview endpoint stalled; hidden SDK retries caused ~60 s silent hang |
+| `gemini-4-hydrogen` | `1.73 s` (`503 UNAVAILABLE`) | High server demand on free tier |
+| `gemini-3.5-flash-lite` (default thinking) | `6.67 s` TTFT | Default reasoning tokens delayed first spoken word |
+| **`gemini-3.5-flash-lite` (`thinking_level="minimal"`)** | **`0.69 s – 1.09 s` TTFT** | **~10× faster** than default thinking; **>50× faster** than 60 s stall |
+| Live Turn 1 (`"Reply faster."`) | `stt_flush=0.11 s`, `llm_ttft=1.90 s`, `tts_synth_wait=1.93 s` | End-to-end first audio: `3.83 s` |
+| Live Turn 2 (`"Ready."` — 1 word!) | `stt_flush=0.24 s`, `llm_ttft=0.94 s`, **`tts_synth_wait=0.92 s`** | End-to-end first audio: `1.86 s` (TTS = 50% of wait!) |
+| Live Turn 3 (14-word intro) | `stt_flush=0.00 s`, `llm_ttft=1.09 s`, **`tts_synth_wait=2.01 s`** | End-to-end first audio: `3.10 s` (**TTS = 65% of wait!**) |
+| Kokoro FP32 cold `phonemize` vs warm | `981 ms` first call → `5.0 ms` warm | Cold espeak-ng init adds ~1 s unless warmed during startup |
+
+**Key engineering insight from the timers:** Once LLM latency was fixed (`~1.0 s`), **per-stage profiling proved CPU FP32 Kokoro-82M (`0.92–2.01 s` per sentence) became the dominant bottleneck (50–65% of total wait time)**—motivating evaluation of ultra-fast CPU TTS (`piper-tts`, ~`0.08–0.18 s` per sentence) over Kokoro FP32.
+
+---
+
 ## Upcoming Milestones (To Be Logged With Real Measurements)
 
 - [x] **Step 2 — Interruptible Offline TTS (`Kokoro-82M`):** Logged above (`53%` TTFA reduction, `≤ 50 ms` cancel, `0 MB` VRAM, `62/62` offline tests).
-- [ ] **Step 3 — Core/Shell Brain Loop (`Gemini` + Existing Memory):** Measure end-to-end voice-to-voice latency breakdown (STT tail + LLM TTFT + TTS TTFA) and evaluate first-sentence TTFA tuning (prompt pacing / INT8 Kokoro option).
+- [x] **Step 3 — Core/Shell Brain Loop (`Gemini` + Existing Memory):** Logged above (`>50×` stall fix, `0.69–1.09 s` LLM TTFT, live stage timers, `71/71` offline tests; next decision: swap TTS to Piper for `< 0.2 s` TTS latency).
 - [ ] **Step 4 — "Eyes" Mode (Region Crop + Quarantined Read-Only Vision):** Document prompt-injection quarantine invariant & DPI-accurate crop verification.
 - [ ] **Step 5 — Native Tool-Calling Harness:** Document Pydantic schema validation, `max_steps` cap, and honest error contracts.
 - [ ] **Step 6 — First MCP Plugin (`Glowfin`):** Document stdio JSON-RPC lifecycle and disk-verified `file:line` grounding.
