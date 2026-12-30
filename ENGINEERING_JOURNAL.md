@@ -8,9 +8,9 @@
 
 ## Resume-Ready Highlights (XYZ Format)
 
-- **End-to-End Voice Pipeline Diagnosis & Tuning (Step 3):** Cut LLM response wait from **~60 s silent hang to `0.69 s – 1.09 s` TTFT (>50× faster)** and eliminated unhandled timeout crashes, by profiling live Gemini endpoints, disabling hidden SDK retries with explicit `HttpOptions` timeouts, switching to `gemini-3.5-flash-lite` (`thinking_level="minimal"`), externalizing live-reloaded prompts (`prompts/system.md`), and adding per-stage pipeline timers (`stt_flush`, `llm_ttft`, `tts_synth_wait`).
-- **Live Incremental Offline STT:** Reduced post-speech transcription wait time by **75% (1.70 s → 0.43 s for a 3 s tail, and < 0.01 s after a ≥ 500 ms pause)** with **0 MB GPU VRAM** and **0 disk I/O**, by streaming `32 ms` PortAudio PCM frames into a single-worker Silero VAD (`0.32 ms`/frame) + int8 Parakeet TDT 0.6B ONNX pipeline with rolling buffer reclamation.
-- **Interruptible Pipelined Offline TTS:** Cut Time-to-First-Audio (TTFA) on multi-sentence replies by **53% (7.94 s → 3.71 s on a 23.4 s paragraph, 2.1× faster)** with **≤ 50 ms mid-sentence cancellation** and **0 MB GPU VRAM**, by building a streaming sentence splitter (`iter_sentences`), bounded producer/player pipeline (`Queue(maxsize=2)`), and `50 ms` (`1,200`-sample) `sounddevice` abortable playback over CPU-only Kokoro-82M ONNX (`2.7–2.9×` real-time).
+- **Ultra-Fast Offline CPU TTS & Hybrid-CPU Thread Tuning (Piper Swap):** Cut live TTS synthesis wait by **68% (0.92–2.01 s Kokoro FP32 → 0.37–0.66 s Piper `en_US-lessac-medium`)** and **2.0× faster** than ONNX defaults (`2,325 ms → 1,145 ms`) with **≤ 50 ms mid-sentence cancellation** and **0 MB GPU VRAM**, by profiling ONNX thread contention on a 12-thread hybrid CPU (`intra_op_num_threads=4`), swapping to Piper VITS ONNX with silent startup warmup, and keeping `50 ms` abortable playback slices.
+- **End-to-End Voice Pipeline Diagnosis & Tuning (Step 3):** Cut LLM response wait from **~60 s silent hang to `0.69 s – 1.43 s` TTFT on unthrottled turns** (and verified a **72.06 s / 15-segment** pause-safe recording flushing in **`0.52 s`**), by profiling live Gemini endpoints, disabling hidden SDK retries with explicit `HttpOptions` timeouts, externalizing live-reloaded prompts (`prompts/system.md`), and adding per-stage pipeline timers.
+- **Live Incremental Offline STT:** Reduced post-speech transcription wait time by **75% (1.70 s → 0.43 s for a 3 s tail, `0.52 s` on a 72.06 s / 15-segment live clip, and `0.00 s` after a ≥ 500 ms pause)** with **0 MB GPU VRAM** and **0 disk I/O**, by streaming `32 ms` PortAudio PCM frames into a single-worker Silero VAD (`0.32 ms`/frame) + int8 Parakeet TDT 0.6B ONNX pipeline with rolling buffer reclamation.
 - **Pause-Safe Real-Time Audio Architecture:** Eliminated mid-thought voice cutoffs and audio callback dropouts across unlimited thinking pauses, by decoupling acoustic clause detection (Silero VAD with hysteresis + `500 ms` silence hold) from explicit push-to-finish turn boundaries (`Alt+B` / `Alt+X`) across a lock-free `queue.Queue` boundary.
 - **Clean Architecture & Automated Isolation:** Prevented legacy coupling during the v0.1 → v0.2 cascaded voice pipeline rewrite with **71/71 passing offline unit tests (2.7 s runtime)**, by sealing v0.1 behind a git tag and enforcing zero legacy imports and zero UI/audio imports in Core via AST-based static unit tests.
 - **Barge-In Voice Playback & Local-First Memory (v0.1):** Enabled sub-`50 ms` speech interruption and inspectable cross-session memory across restarts, by slicing `24 kHz` PCM playback into `50 ms` (`2,400 B`) interruptible chunks and persisting conversation history in SQLite alongside user-editable Markdown facts (`memory/profile.md`).
@@ -131,7 +131,29 @@ Synthesizing an entire multi-sentence LLM answer before starting playback forces
 | Live Turn 3 (14-word intro) | `stt_flush=0.00 s`, `llm_ttft=1.09 s`, **`tts_synth_wait=2.01 s`** | End-to-end first audio: `3.10 s` (**TTS = 65% of wait!**) |
 | Kokoro FP32 cold `phonemize` vs warm | `981 ms` first call → `5.0 ms` warm | Cold espeak-ng init adds ~1 s unless warmed during startup |
 
-**Key engineering insight from the timers:** Once LLM latency was fixed (`~1.0 s`), **per-stage profiling proved CPU FP32 Kokoro-82M (`0.92–2.01 s` per sentence) became the dominant bottleneck (50–65% of total wait time)**—motivating evaluation of ultra-fast CPU TTS (`piper-tts`, ~`0.08–0.18 s` per sentence) over Kokoro FP32.
+**Key engineering insight from the timers:** Once LLM latency was fixed (`~1.0 s`), **per-stage profiling proved CPU FP32 Kokoro-82M (`0.92–2.01 s` per sentence) became the dominant bottleneck (50–65% of total wait time)**—motivating evaluation and swap to ultra-fast CPU TTS (`piper-tts`).
+
+---
+
+### 6. v0.2 Step 3B — Piper TTS Swap & Hybrid-CPU ONNX Thread Optimization
+**Problem:**
+Kokoro FP32 (`310 MB`) took `0.92–2.01 s` per sentence on CPU. Initial naive `piper-tts` benchmarking (`intra_op_num_threads=0` default) was unexpectedly slow (`2.32 s` for 14 words) due to ONNX Runtime spawning threads across all `12` logical cores (hybrid P-core/E-core thrashing).
+
+**Solution (`app/voice/tts.py`):**
+- Swept `intra_op_num_threads` (`1`, `2`, `4`, `8`, `0`) on the 12-thread CPU and pinned **`intra_op_num_threads = 4`, `inter_op_num_threads = 1`**.
+- Replaced `KokoroTts` cleanly with `PiperTts` (`en_US-lessac-medium`, ~63 MB VITS ONNX, `0 MB` GPU VRAM) behind the exact same `TtsBackend` / `Speaker` / `50 ms` `AudioPlayer` architecture, adding a 1-word silent pass inside `warmup()` to eliminate Turn 1 cold-start penalty.
+
+#### Measured Improvement: Kokoro FP32 vs. Tuned Piper (`threads=4`)
+
+| Metric | Before (Kokoro FP32, default threads) | After (Piper `en_US-lessac-medium`, `threads=4`) | Improvement |
+| --- | --- | --- | --- |
+| **ONNX thread sweep (14-word clip, sandbox)** | `2,325 ms` (`threads=0` default) | `1,145 ms` (`threads=4`) | **2.0× faster from thread pinning alone** |
+| **Head-to-head same-process (`"Ready."`)** | `4,328 ms` | `228 ms` (`136 ms` on `-low`) | **19× faster (32× on `-low`)** |
+| **Live end-to-end `tts_synth_wait` (`app/main.py`)** | `0.92 s – 2.01 s` | **`0.37 s – 0.66 s`** | **~3× faster live (68% wait cut)** |
+| **TTS startup warmup** | `1.68 s` (+ `0.98 s` cold phonemizer) | **`1.11 s`** (includes silent warmup pass) | Zero Turn 1 cold start |
+| **Live 72.06 s recording (15 segments) STT flush** | N/A | **`0.52 s`** (`14.46 s` clip: **`0.00 s`**) | **138× real-time** stop-to-transcript |
+
+*Remaining bottleneck identified by live timers:* Gemini free-tier `llm_ttft` swung between **`0.89 s` and `7.80 s`** (with `llm_total - llm_ttft` only `0.00–0.18 s`, proving the delay is server-side free-tier queuing before token 1, not local Python or TTS). Also observed ~`0.5–1.0 s` Windows PortAudio `InputStream` open latency on `Alt+B`.
 
 ---
 

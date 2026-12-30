@@ -16,11 +16,11 @@ language = "en"
 sample_rate = 16000
 
 [tts]
-backend = "kokoro"         # "kokoro" (offline CPU) or "edge"
-voice = "af_heart"
-speed = 1.0                # 0.5 to 2.0
-model_path = ""            # optional local kokoro-v1.0.onnx override (empty = auto-cache)
-voices_path = ""           # optional local voices-v1.0.bin override (empty = auto-cache)
+backend = "piper"                 # Ultra-fast offline CPU TTS (Piper VITS ONNX)
+voice = "en_US-lessac-medium"     # Try "en_US-lessac-low" for even faster 16 kHz synthesis
+speed = 1.0                       # 0.5 to 2.0 (mapped to Piper length_scale = 1 / speed)
+threads = 4                       # Pin CPU threads (avoids hybrid P/E-core thrashing)
+model_path = ""                   # optional local .onnx override (empty = auto-cache)
 
 [llm]
 provider = "gemini"

@@ -21,9 +21,10 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.stt.model, "nemo-parakeet-tdt-0.6b-v2")
         self.assertEqual(cfg.stt.quantization, "int8")
         self.assertEqual(cfg.stt.sample_rate, 16_000)
-        self.assertEqual(cfg.tts.backend, "kokoro")
-        self.assertEqual(cfg.tts.voice, "af_heart")
+        self.assertEqual(cfg.tts.backend, "piper")
+        self.assertEqual(cfg.tts.voice, "en_US-lessac-medium")
         self.assertAlmostEqual(cfg.tts.speed, 1.0)
+        self.assertEqual(cfg.tts.threads, 4)
         self.assertEqual(cfg.llm.provider, "gemini")
         self.assertEqual(cfg.llm.model, "gemini-3.5-flash-lite")
         self.assertEqual(cfg.llm.thinking_level, "minimal")
@@ -37,12 +38,12 @@ class ConfigTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp_dir:
             custom_path = Path(tmp_dir) / "config.toml"
             custom_path.write_text(
-                '[llm]\nmax_steps = 3\n\n[tts]\nbackend = "edge"\n',
+                '[llm]\nmax_steps = 3\n\n[tts]\nvoice = "en_US-lessac-low"\n',
                 encoding="utf-8",
             )
             cfg = load_config(custom_path)
             self.assertEqual(cfg.llm.max_steps, 3)
-            self.assertEqual(cfg.tts.backend, "edge")
+            self.assertEqual(cfg.tts.voice, "en_US-lessac-low")
             self.assertEqual(cfg.stt.backend, "parakeet")  # untouched default
 
     def test_missing_explicit_config_path_raises(self) -> None:

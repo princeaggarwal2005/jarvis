@@ -1,8 +1,9 @@
-"""Offline unit tests for Step 2 interruptible Kokoro-82M Text-to-Speech."""
+"""Offline unit tests for Step 2 interruptible Piper Text-to-Speech."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
+from dataclasses import dataclass
 from pathlib import Path
 import tempfile
 import threading
@@ -14,7 +15,7 @@ from app.config import TtsConfig
 from app.voice.tts import (
     DEFAULT_SAMPLE_RATE,
     AudioPlayer,
-    KokoroTts,
+    PiperTts,
     Speaker,
     build_tts,
     iter_sentences,
@@ -23,23 +24,22 @@ from app.voice.tts import (
 )
 
 
-class _FakeKokoroEngine:
+@dataclass
+class _FakePiperChunk:
+    sample_rate: int
+    audio_float_array: np.ndarray
+
+
+class _FakePiperVoice:
     def __init__(self, sample_rate: int = DEFAULT_SAMPLE_RATE) -> None:
         self.sample_rate = sample_rate
-        self.calls: list[tuple[str, str, float, str]] = []
+        self.calls: list[tuple[str, float | None]] = []
 
-    def create(
-        self,
-        text: str,
-        *,
-        voice: str,
-        speed: float,
-        lang: str,
-    ) -> tuple[np.ndarray, int]:
-        self.calls.append((text, voice, speed, lang))
-        # Return 150 ms of synthetic float32 waveform (3 slices of 50 ms).
+    def synthesize(self, text: str, syn_config: object | None = None) -> list[_FakePiperChunk]:
+        length_scale = getattr(syn_config, "length_scale", None)
+        self.calls.append((text, length_scale))
         samples = np.full(int(self.sample_rate * 0.15), 0.1, dtype=np.float32)
-        return samples, self.sample_rate
+        return [_FakePiperChunk(self.sample_rate, samples)]
 
 
 class _FakeBackend:
@@ -52,14 +52,10 @@ class _FakeBackend:
         duration_ms: int = 150,
         sample_rate: int = DEFAULT_SAMPLE_RATE,
         error: Exception | None = None,
-        on_synthesize: threading.Event | None = None,
-        gate: threading.Event | None = None,
     ) -> None:
         self.duration_ms = duration_ms
         self.sample_rate = sample_rate
         self.error = error
-        self.on_synthesize = on_synthesize
-        self.gate = gate
         self.synthesized: list[str] = []
 
     def warmup(self) -> float:
@@ -67,10 +63,6 @@ class _FakeBackend:
 
     def synthesize(self, text: str) -> tuple[np.ndarray, int]:
         self.synthesized.append(text)
-        if self.on_synthesize is not None:
-            self.on_synthesize.set()
-        if self.gate is not None:
-            self.gate.wait(timeout=2.0)
         if self.error is not None:
             raise self.error
         count = int(self.sample_rate * self.duration_ms / 1000)
@@ -161,7 +153,6 @@ class TtsUnitTests(unittest.TestCase):
         self.assertEqual(" ".join(pieces), long_clause)
 
     def test_slice_audio_produces_50ms_slices_and_validates(self) -> None:
-        # 125 ms at 24 kHz = 3,000 samples -> 1200, 1200, 600.
         waveform = np.ones(3_000, dtype=np.float32)
         slices = list(slice_audio(waveform, sample_rate=24_000, slice_ms=50))
         self.assertEqual([s.size for s in slices], [1_200, 1_200, 600])
@@ -171,54 +162,52 @@ class TtsUnitTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             list(slice_audio(waveform, sample_rate=24_000, slice_ms=0))
 
-    def test_kokoro_backend_lazy_loads_once_and_validates_paths(self) -> None:
-        engine = _FakeKokoroEngine()
-        load_calls: list[tuple[Path, Path]] = []
+    def test_piper_backend_lazy_loads_once_warms_up_and_validates_paths(self) -> None:
+        engine = _FakePiperVoice()
+        load_calls: list[tuple[Path, int]] = []
 
-        def fake_loader(model_path: Path, voices_path: Path) -> _FakeKokoroEngine:
-            load_calls.append((model_path, voices_path))
+        def fake_loader(model_path: Path, threads: int) -> _FakePiperVoice:
+            load_calls.append((model_path, threads))
             return engine
 
         with tempfile.TemporaryDirectory() as tmp_dir:
-            model_file = Path(tmp_dir) / "kokoro-v1.0.onnx"
-            voices_file = Path(tmp_dir) / "voices-v1.0.bin"
+            model_file = Path(tmp_dir) / "en_US-lessac-medium.onnx"
             model_file.write_bytes(b"fake-onnx")
-            voices_file.write_bytes(b"fake-voices")
 
-            tts = KokoroTts(
-                voice="af_heart",
-                speed=1.1,
+            tts = PiperTts(
+                voice="en_US-lessac-medium",
+                speed=1.25,
+                threads=4,
                 model_path=str(model_file),
-                voices_path=str(voices_file),
                 loader=fake_loader,
             )
             self.assertGreaterEqual(tts.warmup(), 0.0)
             audio, sr = tts.synthesize("Hello Jarvis.")
-            self.assertEqual(sr, 24_000)
+            self.assertEqual(sr, DEFAULT_SAMPLE_RATE)
             self.assertGreater(audio.size, 0)
-            self.assertEqual(len(load_calls), 1)
-            self.assertEqual(engine.calls, [("Hello Jarvis.", "af_heart", 1.1, "en-us")])
+            self.assertEqual(load_calls, [(model_file, 4)])
+            # Warmup ran one silent pass ("Ready.") + our actual synthesis call.
+            self.assertEqual(len(engine.calls), 2)
+            self.assertEqual(engine.calls[1][0], "Hello Jarvis.")
+            self.assertAlmostEqual(engine.calls[1][1] or 0.0, 0.8, places=5)
 
-            # Punctuation-only string should return empty without calling Kokoro.
             empty_audio, _ = tts.synthesize("...")
             self.assertEqual(empty_audio.size, 0)
-            self.assertEqual(len(engine.calls), 1)
+            self.assertEqual(len(engine.calls), 2)
 
-            missing_tts = KokoroTts(
+            missing_tts = PiperTts(
                 model_path=str(Path(tmp_dir) / "missing.onnx"),
-                voices_path=str(voices_file),
                 loader=fake_loader,
             )
             with self.assertRaises(FileNotFoundError):
                 missing_tts.warmup()
 
     def test_speaker_streams_sentences_and_cancels_mid_sentence_immediately(self) -> None:
-        backend = _FakeBackend(duration_ms=250)  # 5 slices of 50 ms per sentence
+        backend = _FakeBackend(duration_ms=250)
         streams: list[_FakeOutputStream] = []
         cancel_event = threading.Event()
 
         def stream_factory(sr: int, dev: int | None) -> _FakeOutputStream:
-            # Cancel right after writing the 2nd 50 ms slice of Sentence 1.
             s = _FakeOutputStream(
                 sr,
                 dev,
@@ -240,7 +229,7 @@ class TtsUnitTests(unittest.TestCase):
         self.assertTrue(result.cancelled)
         self.assertIsNotNone(result.ttfa_seconds)
         self.assertEqual(len(streams), 1)
-        self.assertEqual(len(streams[0].written_slices), 2)  # Stopped right after slice 2!
+        self.assertEqual(len(streams[0].written_slices), 2)
         self.assertTrue(streams[0].aborted)
         self.assertTrue(streams[0].closed)
 
@@ -284,25 +273,23 @@ class TtsUnitTests(unittest.TestCase):
         self.assertTrue(streams[0].closed)
 
         failing_speaker = Speaker(
-            backend=_FakeBackend(error=RuntimeError("simulated Kokoro failure")),
+            backend=_FakeBackend(error=RuntimeError("simulated Piper failure")),
             player=player,
         )
-        with self.assertRaisesRegex(RuntimeError, "simulated Kokoro failure"):
+        with self.assertRaisesRegex(RuntimeError, "simulated Piper failure"):
             failing_speaker.speak("Trigger failure.")
 
     def test_build_tts_and_parse_args(self) -> None:
-        tts = build_tts(TtsConfig(backend="kokoro", voice="af_heart", speed=1.0))
-        self.assertEqual(tts.name, "kokoro")
-        self.assertEqual(tts.voice, "af_heart")
+        tts = build_tts(TtsConfig(backend="piper", voice="en_US-lessac-medium", speed=1.0))
+        self.assertEqual(tts.name, "piper")
+        self.assertEqual(tts.voice, "en_US-lessac-medium")
 
-        with self.assertRaises(NotImplementedError):
-            build_tts(TtsConfig(backend="edge"))
         with self.assertRaises(ValueError):
             build_tts(TtsConfig(backend="unknown_tts"))
 
-        args = parse_args(["--text", "Hi", "--voice", "am_michael", "--output-device", "3"])
+        args = parse_args(["--text", "Hi", "--voice", "en_US-lessac-low", "--output-device", "3"])
         self.assertEqual(args.text, "Hi")
-        self.assertEqual(args.voice, "am_michael")
+        self.assertEqual(args.voice, "en_US-lessac-low")
         self.assertEqual(args.output_device, 3)
 
 

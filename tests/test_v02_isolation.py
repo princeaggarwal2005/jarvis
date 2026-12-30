@@ -19,7 +19,7 @@ CORE_FORBIDDEN_SHELL_MODULES = {
     "tkinter",
     "voice",
     "onnx_asr",
-    "kokoro_onnx",
+    "piper_tts",
 }
 
 

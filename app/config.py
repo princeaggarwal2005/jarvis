@@ -14,7 +14,7 @@ DEFAULT_CONFIG_PATH = Path("config.toml")
 EXAMPLE_CONFIG_PATH = Path("config.example.toml")
 
 VALID_STT_BACKENDS = {"parakeet", "groq"}
-VALID_TTS_BACKENDS = {"kokoro", "edge"}
+VALID_TTS_BACKENDS = {"piper"}
 VALID_LLM_PROVIDERS = {"gemini"}
 VALID_THINKING_LEVELS = {"", "minimal", "low", "medium", "high"}
 MIN_LLM_TIMEOUT_SECONDS = 10.0
@@ -39,11 +39,11 @@ class SttConfig:
 
 @dataclass(frozen=True)
 class TtsConfig:
-    backend: str = "kokoro"
-    voice: str = "af_heart"
+    backend: str = "piper"
+    voice: str = "en_US-lessac-medium"
     speed: float = 1.0
+    threads: int = 4
     model_path: str = ""
-    voices_path: str = ""
 
 
 @dataclass(frozen=True)
@@ -96,6 +96,8 @@ def _validate(cfg: JarvisConfig) -> JarvisConfig:
         raise ValueError("tts.voice must not be empty.")
     if not 0.5 <= cfg.tts.speed <= 2.0:
         raise ValueError(f"tts.speed must be between 0.5 and 2.0, got {cfg.tts.speed}.")
+    if cfg.tts.threads < 0:
+        raise ValueError(f"tts.threads must be non-negative, got {cfg.tts.threads}.")
     if cfg.llm.provider not in VALID_LLM_PROVIDERS:
         raise ValueError(
             f"Unsupported llm.provider {cfg.llm.provider!r}; expected one of {sorted(VALID_LLM_PROVIDERS)}."
@@ -164,8 +166,8 @@ def load_config(config_path: Path | None = None) -> JarvisConfig:
             backend=str(tts_raw.get("backend", defaults.tts.backend)),
             voice=str(tts_raw.get("voice", defaults.tts.voice)),
             speed=float(tts_raw.get("speed", defaults.tts.speed)),
+            threads=int(tts_raw.get("threads", defaults.tts.threads)),
             model_path=str(tts_raw.get("model_path", defaults.tts.model_path)),
-            voices_path=str(tts_raw.get("voices_path", defaults.tts.voices_path)),
         ),
         llm=LlmConfig(
             provider=str(llm_raw.get("provider", defaults.llm.provider)),

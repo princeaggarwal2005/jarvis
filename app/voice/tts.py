@@ -1,16 +1,16 @@
-"""Step 2: Interruptible offline Text-to-Speech (Kokoro-82M on CPU with 50 ms cancel slices)."""
+"""Step 2: Interruptible ultra-fast offline Text-to-Speech (Piper ONNX on CPU with 50 ms cancel slices)."""
 
 from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
+import json
 from pathlib import Path
 import queue
 import threading
 import time
 from typing import Any, Protocol
-import urllib.request
 
 import numpy as np
 from pynput import keyboard
@@ -19,17 +19,11 @@ import sounddevice as sd
 from app.config import TtsConfig, load_config
 
 CPU_PROVIDERS = ["CPUExecutionProvider"]
-DEFAULT_SAMPLE_RATE = 24_000
+DEFAULT_SAMPLE_RATE = 22_050
 SLICE_DURATION_MS = 50
-INTER_SENTENCE_PAUSE_SECONDS = 0.12
+INTER_SENTENCE_PAUSE_SECONDS = 0.10
 MAX_SENTENCE_CHARS = 350
-
-DEFAULT_CACHE_DIR = Path.home() / ".cache" / "jarvis" / "kokoro"
-KOKORO_RELEASE_BASE = (
-    "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0"
-)
-KOKORO_MODEL_FILENAME = "kokoro-v1.0.onnx"
-KOKORO_VOICES_FILENAME = "voices-v1.0.bin"
+DEFAULT_CACHE_DIR = Path.home() / ".cache" / "jarvis" / "piper"
 
 _SENTENCE_ENDINGS = frozenset(".?!")
 _CLOSING_CHARS = frozenset("\"'”’)]}")
@@ -69,12 +63,10 @@ def _clean_spoken_chunk(text: str) -> str | None:
 
 def _find_sentence_split(buffer: str, max_chars: int) -> int | None:
     """Return the split index for the first complete sentence or safe overflow break in buffer."""
-    # 1. Explicit newline boundary.
     nl = buffer.find("\n")
     if nl != -1 and nl < max_chars:
         return nl + 1
 
-    # 2. Terminal punctuation (. ? !) followed by whitespace (preserves 3.14, v0.2, tts.py).
     limit = min(len(buffer), max_chars)
     for i in range(limit):
         if buffer[i] in _SENTENCE_ENDINGS:
@@ -84,7 +76,6 @@ def _find_sentence_split(buffer: str, max_chars: int) -> int | None:
             if end < len(buffer) and buffer[end].isspace():
                 return end
 
-    # 3. Overflow protection so one giant sentence never exceeds Kokoro's phoneme limit.
     if len(buffer) >= max_chars:
         window = buffer[:max_chars]
         for sep in _CLAUSE_BREAKS:
@@ -103,7 +94,7 @@ def iter_sentences(
     chunks: Iterable[str],
     max_chars: int = MAX_SENTENCE_CHARS,
 ) -> Iterator[str]:
-    """Incrementally split any text/token stream into speakable sentences for Kokoro."""
+    """Incrementally split any text/token stream into speakable sentences."""
     if max_chars <= 0:
         raise ValueError("max_chars must be positive.")
 
@@ -153,101 +144,90 @@ def slice_audio(
         yield mono[start : start + step]
 
 
-def _download_if_missing(url: str, dest: Path) -> Path:
-    """Download a Kokoro release artifact atomically into local cache if not present."""
-    if dest.exists() and dest.stat().st_size > 0:
-        return dest
+def _ensure_cached_piper_voice(voice: str, cache_dir: Path) -> Path:
+    """Download a Piper voice .onnx + .onnx.json into local cache once if not already present."""
+    model_file = cache_dir / f"{voice}.onnx"
+    config_file = cache_dir / f"{voice}.onnx.json"
+    if model_file.exists() and config_file.exists():
+        return model_file
 
-    dest.parent.mkdir(parents=True, exist_ok=True)
-    part_path = dest.with_suffix(dest.suffix + ".part")
-    print(f"[TTS] Downloading {dest.name} to {dest.parent} (first run only)...", flush=True)
-    try:
-        with urllib.request.urlopen(url) as response, part_path.open("wb") as handle:
-            while True:
-                block = response.read(1024 * 1024)
-                if not block:
-                    break
-                handle.write(block)
-        part_path.replace(dest)
-    except Exception:
-        if part_path.exists():
-            part_path.unlink()
-        raise
-    return dest
+    from piper_tts.download_voices import download_voice
+
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    print(f"[TTS] Downloading Piper voice {voice!r} to {cache_dir} (first run only)...", flush=True)
+    resolved = download_voice(voice, cache_dir)
+    return cache_dir / f"{resolved}.onnx"
 
 
-def _load_onnx_kokoro(model_path: Path, voices_path: Path) -> Any:
-    """Load Kokoro-82M ONNX strictly on CPU (0 GPU VRAM)."""
-    from kokoro_onnx import Kokoro
+def _load_onnx_piper(model_path: Path, threads: int) -> Any:
+    """Load Piper VITS ONNX strictly on CPU with pinned thread count (avoids hybrid-CPU thrashing)."""
     import onnxruntime as rt
+    from piper_tts import PiperConfig, PiperVoice
 
-    session = rt.InferenceSession(str(model_path), providers=CPU_PROVIDERS)
-    return Kokoro.from_session(session, str(voices_path))
+    config_path = Path(f"{model_path}.json")
+    if not config_path.exists():
+        raise FileNotFoundError(f"Missing Piper voice config JSON: {config_path}")
+
+    config_dict = json.loads(config_path.read_text(encoding="utf-8"))
+    sess_options = rt.SessionOptions()
+    sess_options.intra_op_num_threads = threads
+    sess_options.inter_op_num_threads = 1
+    session = rt.InferenceSession(
+        str(model_path),
+        sess_options=sess_options,
+        providers=CPU_PROVIDERS,
+    )
+    return PiperVoice(config=PiperConfig.from_dict(config_dict), session=session)
 
 
-class KokoroTts:
-    """Offline CPU Kokoro-82M TTS backend with automatic local model caching."""
+class PiperTts:
+    """Ultra-fast offline CPU Piper TTS backend with pinned ONNX threads and local voice cache."""
 
-    name = "kokoro"
+    name = "piper"
 
     def __init__(
         self,
-        voice: str = "af_heart",
+        voice: str = "en_US-lessac-medium",
         speed: float = 1.0,
+        threads: int = 4,
         model_path: str = "",
-        voices_path: str = "",
         cache_dir: Path = DEFAULT_CACHE_DIR,
-        loader: Callable[[Path, Path], Any] | None = None,
+        loader: Callable[[Path, int], Any] | None = None,
     ) -> None:
         if not voice.strip():
             raise ValueError("voice must not be empty.")
         if not 0.5 <= speed <= 2.0:
             raise ValueError(f"speed must be between 0.5 and 2.0, got {speed}.")
+        if threads < 0:
+            raise ValueError(f"threads must be non-negative, got {threads}.")
         self.voice = voice
         self.speed = speed
+        self.threads = threads
         self._explicit_model_path = Path(model_path).expanduser() if model_path.strip() else None
-        self._explicit_voices_path = Path(voices_path).expanduser() if voices_path.strip() else None
         self._cache_dir = cache_dir
-        self._loader = loader or _load_onnx_kokoro
+        self._loader = loader or _load_onnx_piper
         self._engine: Any | None = None
 
-    def _resolve_files(self) -> tuple[Path, Path]:
+    def _resolve_model_file(self) -> Path:
         if self._explicit_model_path is not None:
             if not self._explicit_model_path.exists():
                 raise FileNotFoundError(
                     f"Configured TTS model_path does not exist: {self._explicit_model_path}"
                 )
-            model_file = self._explicit_model_path
-        else:
-            model_file = _download_if_missing(
-                f"{KOKORO_RELEASE_BASE}/{KOKORO_MODEL_FILENAME}",
-                self._cache_dir / KOKORO_MODEL_FILENAME,
-            )
-
-        if self._explicit_voices_path is not None:
-            if not self._explicit_voices_path.exists():
-                raise FileNotFoundError(
-                    f"Configured TTS voices_path does not exist: {self._explicit_voices_path}"
-                )
-            voices_file = self._explicit_voices_path
-        else:
-            voices_file = _download_if_missing(
-                f"{KOKORO_RELEASE_BASE}/{KOKORO_VOICES_FILENAME}",
-                self._cache_dir / KOKORO_VOICES_FILENAME,
-            )
-
-        return model_file, voices_file
+            return self._explicit_model_path
+        return _ensure_cached_piper_voice(self.voice, self._cache_dir)
 
     def _ensure_loaded(self) -> Any:
         if self._engine is None:
-            model_file, voices_file = self._resolve_files()
-            self._engine = self._loader(model_file, voices_file)
+            model_file = self._resolve_model_file()
+            self._engine = self._loader(model_file, self.threads)
         return self._engine
 
     def warmup(self) -> float:
-        """Load Kokoro ONNX weights into RAM once and return load duration in seconds."""
+        """Load Piper ONNX weights and run a 1-word silent pass so Turn 1 has zero cold start."""
         t0 = time.perf_counter()
         self._ensure_loaded()
+        self.synthesize("Ready.")
         return time.perf_counter() - t0
 
     def synthesize(self, text: str) -> tuple[np.ndarray, int]:
@@ -256,14 +236,18 @@ class KokoroTts:
         if cleaned is None:
             return np.zeros(0, dtype=np.float32), DEFAULT_SAMPLE_RATE
 
+        from piper_tts import SynthesisConfig
+
         engine = self._ensure_loaded()
-        audio, sample_rate = engine.create(
-            cleaned,
-            voice=self.voice,
-            speed=self.speed,
-            lang="en-us",
-        )
-        return np.asarray(audio, dtype=np.float32).reshape(-1), int(sample_rate)
+        syn_config = SynthesisConfig(length_scale=1.0 / self.speed)
+        chunks = list(engine.synthesize(cleaned, syn_config=syn_config))
+        if not chunks:
+            return np.zeros(0, dtype=np.float32), DEFAULT_SAMPLE_RATE
+
+        sample_rate = int(chunks[0].sample_rate)
+        arrays = [np.asarray(chunk.audio_float_array, dtype=np.float32).reshape(-1) for chunk in chunks]
+        audio = arrays[0] if len(arrays) == 1 else np.concatenate(arrays)
+        return audio, sample_rate
 
 
 def _default_output_stream_factory(sample_rate: int, output_device: int | None) -> sd.OutputStream:
@@ -375,7 +359,7 @@ class Speaker:
         text_chunks: Iterable[str],
         cancel_event: threading.Event | None = None,
     ) -> SpeechResult:
-        """Stream text/token chunks through sentence splitting, Kokoro synthesis, and playback."""
+        """Stream text/token chunks through sentence splitting, Piper synthesis, and playback."""
         cancel = cancel_event or threading.Event()
         started_at = time.perf_counter()
         ttfa: float | None = None
@@ -417,7 +401,6 @@ class Speaker:
                 if not cancel.is_set():
                     producer_error.append(exc)
             finally:
-                # Always try to wake consumer with sentinel when not cancelled.
                 if not cancel.is_set():
                     enqueue(None)
 
@@ -447,7 +430,6 @@ class Speaker:
                 on_first_audio=mark_first_audio,
             )
         finally:
-            # Drain queue before joining so a full queue can never block worker shutdown.
             while True:
                 try:
                     audio_queue.get_nowait()
@@ -479,58 +461,53 @@ class Speaker:
 def build_tts(tts_cfg: TtsConfig | None = None) -> TtsBackend:
     """Create a TTS backend from TtsConfig (or default config.toml)."""
     cfg = tts_cfg or load_config().tts
-    if cfg.backend == "kokoro":
-        return KokoroTts(
+    if cfg.backend == "piper":
+        return PiperTts(
             voice=cfg.voice,
             speed=cfg.speed,
+            threads=cfg.threads,
             model_path=cfg.model_path,
-            voices_path=cfg.voices_path,
-        )
-    if cfg.backend == "edge":
-        raise NotImplementedError(
-            "Edge TTS backend is not implemented (Kokoro-82M works natively on Python 3.13). "
-            "Use tts.backend = 'kokoro' in config.toml."
         )
     raise ValueError(f"Unsupported TTS backend: {cfg.backend!r}")
 
 
 VERIFICATION_SAMPLES: tuple[tuple[str, str], ...] = (
     (
-        "Normal sentence",
-        "Jarvis voice output is online and running completely offline on your CPU.",
+        "Short reply",
+        "Ready.",
+    ),
+    (
+        "Intro sentence",
+        "I am Jarvis, your voice assistant, here to help you get things done quickly.",
     ),
     (
         "Long paragraph (press Alt+X mid-sentence to test instant cancel!)",
         (
             "Pipelined speech synthesis splits long answers into individual sentences "
             "so you hear the first sentence right away instead of waiting for the entire paragraph. "
-            "While you are listening to this sentence, Kokoro is already generating the next one "
+            "While you are listening to this sentence, Piper is already generating the next one "
             "in the background with zero GPU memory used. "
             "Try pressing Alt plus X right now to verify that audio stops within fifty milliseconds."
         ),
-    ),
-    (
-        "Code and numbers",
-        "Step 2 runs Kokoro-82M at 24000 Hz from app/voice/tts.py, version 0.2, with 3.14 seconds of latency budget.",
     ),
 )
 
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Jarvis v0.2 Step 2: interruptible offline Kokoro-82M TTS tester."
+        description="Jarvis v0.2 Step 2: interruptible offline Piper TTS tester."
     )
     parser.add_argument(
         "--text",
         type=str,
         default=None,
-        help="Speak a single custom string instead of the 3 verification samples.",
+        help="Speak a single custom string instead of the verification samples.",
     )
     parser.add_argument(
         "--voice",
         type=str,
         default=None,
-        help="Override configured Kokoro voice (e.g. af_heart, af_bella, am_michael).",
+        help="Override configured Piper voice (e.g. en_US-lessac-medium, en_US-lessac-low).",
     )
     parser.add_argument(
         "--output-device",
@@ -552,12 +529,15 @@ def run_cli(
         backend=cfg.tts.backend,
         voice=voice or cfg.tts.voice,
         speed=cfg.tts.speed,
+        threads=cfg.tts.threads,
         model_path=cfg.tts.model_path,
-        voices_path=cfg.tts.voices_path,
     )
     out_name = sd.query_devices(output_device, "output")["name"]
 
-    print(f"Loading TTS [{tts_cfg.backend}: voice={tts_cfg.voice}, speed={tts_cfg.speed}] on CPU...")
+    print(
+        f"Loading TTS [{tts_cfg.backend}: voice={tts_cfg.voice}, "
+        f"speed={tts_cfg.speed}, threads={tts_cfg.threads}] on CPU..."
+    )
     speaker = Speaker(
         backend=build_tts(tts_cfg),
         player=AudioPlayer(output_device=output_device),
@@ -598,7 +578,7 @@ def main() -> None:
         )
     except KeyboardInterrupt:
         print("\nExiting TTS.")
-    except (FileNotFoundError, NotImplementedError, RuntimeError, ValueError, sd.PortAudioError) as exc:
+    except (FileNotFoundError, RuntimeError, ValueError, sd.PortAudioError) as exc:
         print(f"\nTTS error: {exc}")
         raise SystemExit(1) from exc
 
