@@ -1,44 +1,44 @@
-# Jarvis (v0.1)
+# Jarvis (v0.2)
 
-A local, voice-first conversational assistant for Windows 11 built on Python, `sounddevice`, and the Gemini Live API (`gemini-4-live`, `v1beta`).
+A local-first, low-latency voice assistant for Windows 11 built on a **cascaded voice pipeline** with strict Core/Shell separation:
+
+`Pause-Safe Live STT (Parakeet + Silero VAD) → Jarvis Core (Swappable LLM + SQLite/Markdown Memory) → Pipelined Offline TTS (Piper)`
+
+*(The original Gemini Live WebSocket baseline is preserved in git history under tag [`v0.1`](../../releases/tag/v0.1).)*
 
 ## Features
-- **Live two-way voice + barge-in:** Streams `16,000 Hz` mono `int16` mic audio upstream and plays `24,000 Hz` mono `int16` audio continuously in `50 ms` (`2,400 B`) slices so interruptions stop playback quickly.
+- **Pause-safe live incremental STT (`0 MB` GPU VRAM):** Streams `16 kHz` mono `int16` audio in `32 ms` blocks through Silero VAD + int8 `nemo-parakeet-tdt-0.6b-v2` on CPU. Completed clauses transcribe in the background while you pause to think—pressing `Alt+B` flushes only the final tail (`0.00–0.52 s` even on 72-second recordings).
+- **Universal streaming LLM layer (`~1.0 s` end-to-end on Groq):** Supports **Groq**, **Gemini**, **OpenAI**, and any **OpenAI-compatible** endpoint (OpenRouter, Cerebras, DeepSeek, local Ollama/LM Studio) purely via `config.toml`, with hard HTTP timeouts and zero hidden retries.
+- **Ultra-fast interruptible offline TTS (`0 MB` GPU VRAM):** Pipelined `piper-tts` (`en_US-lessac-medium`, pinned `4` CPU threads) starts speaking Sentence 1 while Sentence 2 is still generating/synthesizing (`0.25–0.59 s` synth wait), with `≤ 50 ms` mid-sentence abort slices.
 - **Global hotkeys (`pynput`):**
-  - `Alt+J`: Wake to `NORMAL` mode (automatic VAD) or hang up cleanly from any active mode.
-  - `Alt+B`: Cycle **Brain-Dump Mode** (manual VAD — pauses never cut you off):
-    - `SLEEPING` → `BRAINDUMP_LISTENING` (`ActivityStart()`)
-    - `BRAINDUMP_LISTENING` → `BRAINDUMP_REPLYING` (flushes tail audio, then `ActivityEnd()`)
-    - `BRAINDUMP_REPLYING` → `BRAINDUMP_LISTENING` (drains playback, starts next turn)
-- **Idle auto-sleep:** Closes the mic and WebSocket after `--idle-timeout` seconds (default `60`) in `NORMAL` or idle `BRAINDUMP_REPLYING` mode. `BRAINDUMP_LISTENING` never auto-sleeps during pauses.
-- **Soft audio cues:** Low-volume `24 kHz` NumPy sine chimes with smooth fade-in/out routed through the active output stream (`wake`, `send`, `sleep`).
-- **Inspectable persistent memory:**
-  - `memory/conversations.db` (SQLite): stores `sessions` and `turns` across restarts.
-  - `memory/profile.md` (Markdown): stores explicit personal facts as dated bullets (`- [YYYY-MM-DD] ...`).
-  - `save_profile_fact(fact)` tool: called only when you explicitly ask Jarvis to remember or save a fact/preference.
-  - Recent turns and profile facts are injected on wake inside `<user_profile>` and `<recent_history>` passive-data tags.
+  - `Alt+B`: Start recording, finish recording & send, or **barge in** while Jarvis is speaking (aborts playback within `≤ 50 ms`, saves spoken context, and opens the mic immediately).
+  - `Alt+X`: Cancel recording or abort mid-reply speech (**saves nothing** to SQLite).
+- **Editable prompts & inspectable memory:**
+  - `prompts/system.md`: Plain Markdown system prompt—edit anytime and it reloads live on your very next turn.
+  - `memory/conversations.db`: SQLite conversation history (last `20` turns passed as native `user`/`model` messages).
+  - `memory/profile.md`: Human-editable durable personal facts injected as passive reference data.
+- **Engineering journal:** Real locally measured benchmarks and architectural trade-offs live in [ENGINEERING_JOURNAL.md](ENGINEERING_JOURNAL.md).
 
-## Architecture Overview
+## Architecture
 
 ```text
-Thread 4 (pynput GlobalHotKeys) ──call_soon_threadsafe──▶ hotkey_queue ──┐
-Thread 2 (PortAudio InputStream) ─call_soon_threadsafe──▶ outbound_queue ┼─▶ Thread 1 (asyncio loop + TurnController)
-                                                                         │        │  ▲
-Thread 3 (speaker_worker RawOutputStream, 24 kHz) ◀── speaker_queue ◀────┴────────┘  │
-   ▲ (speech slices + soft chimes)                                       │           ▼
-                                                                  Gemini Live WS   memory/
-                                                                  (gemini-4-live)  ├─ conversations.db
-                                                                                   └─ profile.md
+[ Shell: app/main.py ]
+  ├─ PauseSafeRecorder (32 ms PCM, on-demand mic)
+  ├─ ParakeetStt + Silero VAD (live background worker, CPU)
+  ├─ Speaker + AudioPlayer (Piper ONNX, 50 ms abortable slices, CPU)
+  └─ GlobalHotKeys (Alt+B toggle/barge-in, Alt+X cancel)
+           │ TurnInput                      ▲ TurnStream (Iterator[str])
+           ▼                                │
+[ Core: app/brain/ ]  (ZERO UI/audio imports — enforced by AST test)
+  ├─ core.py  (JarvisCore + TurnStream + live prompts/system.md reload)
+  ├─ llm.py   (OpenAICompatibleLlmAdapter + GeminiLlmAdapter)
+  └─ types.py (ChatMessage, ContextItem, TurnInput, TurnResult)
+           │
+           ▼
+[ Memory: app/memory/store.py ]
+  ├─ memory/conversations.db (SQLite)
+  └─ memory/profile.md       (Markdown)
 ```
-
-**Modules:**
-- `app/voice/probe_devices.py` — Checks MME vs. WASAPI support for `16,000 Hz` mono `int16`.
-- `app/voice/loopback.py` — Local 5-second mic capture, RMS meter, WAV save, and playback check.
-- `app/voice/live_probe.py` — Single-turn Gemini Live API test (`--prompt` or `--wav`).
-- `app/voice/live_chat.py` — Continuous two-way voice chat with barge-in (no hotkeys or memory).
-- `app/voice/turn_controller.py` — Pure, hardware-free state machine (modes, 300 ms debounce, idle timeout).
-- `app/voice/jarvis_app.py` — Main v0.1 background voice app (hotkeys, Brain-Dump, memory, tool, chimes).
-- `app/memory/store.py` — SQLite history and Markdown profile persistence.
 
 ## Windows Setup (PowerShell)
 
@@ -51,39 +51,41 @@ Thread 3 (speaker_worker RawOutputStream, 24 kHz) ◀── speaker_queue ◀─
    ```powershell
    .\.venv\Scripts\python.exe -m pip install -r requirements.txt
    ```
-3. Configure your API key:
+3. Configure API key(s) in `.env` (gitignored):
    ```powershell
    Copy-Item .env.example .env
    ```
-   Edit `.env` and replace `your_api_key_here` with your Gemini API key.
+   Set `GROQ_API_KEY` (default fast provider) and/or `GEMINI_API_KEY`.
+4. *(Optional)* Customize settings locally in `config.toml` (gitignored):
+   ```powershell
+   Copy-Item config.example.toml config.toml
+   ```
+   Edit `prompts/system.md` anytime to tune Jarvis's voice persona (reloads live on every turn).
 
 ## Usage
 
-**Start Jarvis v0.1:**
+**Start Jarvis v0.2 (voice shell):**
 ```powershell
-.\.venv\Scripts\python.exe -m app.voice.jarvis_app
+.\.venv\Scripts\python.exe -m app.main
 ```
 
-**Useful flags:**
-- `--debug-memory`: Prints a preview and character count of the injected `system_instruction` memory block on wake.
-- `--idle-timeout 30`: Changes inactivity auto-sleep timeout in seconds (default `60`).
-- `--input-device <idx> --output-device <idx>`: Overrides Windows default audio devices.
-  - *Bluetooth headset tip:* Run `.\.venv\Scripts\python.exe app\voice\probe_devices.py` first. If using a Bluetooth headset degrades playback into Hands-Free mode, pass your laptop's built-in MME mic index for `--input-device` and your Bluetooth headphones' MME output index for `--output-device`.
-
-**Diagnostic & step scripts:**
+**Terminal text REPL (same Core, no mic/TTS):**
 ```powershell
-.\.venv\Scripts\python.exe app\voice\probe_devices.py
-.\.venv\Scripts\python.exe app\voice\loopback.py
-.\.venv\Scripts\python.exe -m app.voice.live_probe --prompt "Say hello briefly."
-.\.venv\Scripts\python.exe -m app.voice.live_chat
+.\.venv\Scripts\python.exe -m app.main --text
 ```
 
-**Run unit tests (offline, no mic/API key required):**
+**Standalone module checks:**
+```powershell
+.\.venv\Scripts\python.exe -m app.voice.recorder
+.\.venv\Scripts\python.exe -m app.voice.stt
+.\.venv\Scripts\python.exe -m app.voice.tts
+```
+
+**Run offline unit tests (no mic, speakers, or API key required):**
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
 ## Privacy & Local Data
-- `.env` (API keys) and `/memory/` (`conversations.db`, `profile.md`) are gitignored via [.gitignore](.gitignore) and stay strictly on your local machine.
-- Use `.env.example` as the committed template—never commit real keys, recordings (`*.wav`), or personal memory files.
-- To inspect or edit remembered facts anytime, open `memory/profile.md` in any text editor.
+- `.env`, `config.toml`, `plan.md`, `*.wav`, `*.db`, and `/memory/` are gitignored via [.gitignore](.gitignore).
+- The microphone is opened **only while recording** (`Alt+B`) and released immediately on stop or cancel.
