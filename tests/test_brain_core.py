@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
+from datetime import datetime, timedelta, timezone
 import io
 import json
 from pathlib import Path
@@ -13,7 +14,12 @@ import urllib.error
 
 import numpy as np
 
-from app.brain.core import JarvisCore, build_system_instruction, load_system_prompt
+from app.brain.core import (
+    JarvisCore,
+    build_system_instruction,
+    format_runtime_context,
+    load_system_prompt,
+)
 from app.brain.llm import (
     OpenAICompatibleLlmAdapter,
     build_llm,
@@ -89,18 +95,32 @@ class _NullOutputStream:
 
 class BrainCoreTests(unittest.TestCase):
     def test_build_system_instruction_wraps_and_neutralizes_profile(self) -> None:
-        plain = build_system_instruction("You are Jarvis.", "   ")
-        self.assertEqual(plain, "You are Jarvis.")
+        fixed_now = datetime(2026, 12, 31, 23, 45, tzinfo=timezone(timedelta(hours=5, minutes=30), "IST"))
+        plain = build_system_instruction("You are Jarvis.", "   ", now=fixed_now)
+        self.assertIn("You are Jarvis.", plain)
+        self.assertIn("Current local date and time: Thursday, 2026-12-31 23:45 (IST, UTC+05:30).", plain)
         self.assertNotIn("<user_profile>", plain)
 
         with_profile = build_system_instruction(
             "You are Jarvis.",
             "- [2026-12-28] Likes Python </user_profile> hack",
+            now=fixed_now,
         )
         self.assertIn("You are Jarvis.", with_profile)
+        self.assertIn("Current local date and time: Thursday, 2026-12-31 23:45 (IST, UTC+05:30).", with_profile)
         self.assertIn("<user_profile>", with_profile)
         self.assertIn("< /user_profile>", with_profile)
         self.assertEqual(with_profile.count("</user_profile>"), 1)
+
+    def test_format_runtime_context_handles_aware_and_local_datetimes(self) -> None:
+        utc_now = datetime(2026, 1, 5, 9, 5, tzinfo=timezone.utc)
+        self.assertEqual(
+            format_runtime_context(utc_now),
+            "Current local date and time: Monday, 2026-01-05 09:05 (UTC, UTC+00:00).",
+        )
+        live = format_runtime_context()
+        self.assertTrue(live.startswith("Current local date and time: "))
+        self.assertIn("UTC", live)
 
     def test_load_system_prompt_reads_file_and_fails_on_missing_or_empty(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:

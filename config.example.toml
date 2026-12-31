@@ -17,7 +17,7 @@ sample_rate = 16000
 
 [tts]
 backend = "piper"                 # Ultra-fast offline CPU TTS (Piper VITS ONNX)
-voice = "en_US-lessac-medium"     # Try "en_US-lessac-low" for even faster 16 kHz synthesis
+voice = "en_US-lessac-medium"     # Try "en_GB-alan-medium" (British Jarvis) or "en_US-lessac-low"
 speed = 1.0                       # 0.5 to 2.0 (mapped to Piper length_scale = 1 / speed)
 threads = 4                       # Pin CPU threads (avoids hybrid P/E-core thrashing)
 model_path = ""                   # optional local .onnx override (empty = auto-cache)
