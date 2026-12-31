@@ -1,9 +1,8 @@
-"""Offline unit tests for Step 3 Jarvis Core, Gemini LLM adapter, and Core->TTS streaming."""
+"""Offline unit tests for Step 3 Jarvis Core, OpenAI-compatible LLM adapter, and Core->TTS streaming."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
-from dataclasses import dataclass
 import io
 import json
 from pathlib import Path
@@ -12,14 +11,11 @@ import threading
 import unittest
 import urllib.error
 
-import httpx2
 import numpy as np
 
 from app.brain.core import JarvisCore, build_system_instruction, load_system_prompt
 from app.brain.llm import (
-    GeminiLlmAdapter,
     OpenAICompatibleLlmAdapter,
-    build_gemini_contents,
     build_llm,
     build_openai_messages,
     iter_sse_deltas,
@@ -30,63 +26,9 @@ from app.memory.store import append_profile_fact, load_recent_turns
 from app.voice.tts import AudioPlayer, Speaker
 
 
-@dataclass
-class _FakeResponseChunk:
-    text: str | None
-
-
-class _ClosableChunkIter:
-    def __init__(self, chunks: list[_FakeResponseChunk]) -> None:
-        self._iter = iter(chunks)
-        self.closed = False
-
-    def __iter__(self) -> _ClosableChunkIter:
-        return self
-
-    def __next__(self) -> _FakeResponseChunk:
-        return next(self._iter)
-
-    def close(self) -> None:
-        self.closed = True
-
-
-class _FakeModelsApi:
-    def __init__(
-        self,
-        chunks: list[_FakeResponseChunk],
-        error: Exception | None = None,
-    ) -> None:
-        self.chunks = chunks
-        self.error = error
-        self.calls: list[dict[str, object]] = []
-        self.last_stream: _ClosableChunkIter | None = None
-
-    def generate_content_stream(
-        self,
-        *,
-        model: str,
-        contents: object,
-        config: object,
-    ) -> _ClosableChunkIter:
-        self.calls.append({"model": model, "contents": contents, "config": config})
-        if self.error is not None:
-            raise self.error
-        self.last_stream = _ClosableChunkIter(self.chunks)
-        return self.last_stream
-
-
-class _FakeGenaiClient:
-    def __init__(
-        self,
-        chunks: list[_FakeResponseChunk],
-        error: Exception | None = None,
-    ) -> None:
-        self.models = _FakeModelsApi(chunks, error=error)
-
-
 class _FakeLlm:
     provider = "fake"
-    model = "gemini-4-helium"
+    model = "qwen/qwen3.8-27b"
 
     def __init__(self, reply_chunks_per_call: list[list[str]]) -> None:
         self._replies = list(reply_chunks_per_call)
@@ -173,60 +115,6 @@ class BrainCoreTests(unittest.TestCase):
             prompt_file.write_text("Custom prompt v1.", encoding="utf-8")
             self.assertEqual(load_system_prompt(prompt_file), "Custom prompt v1.")
 
-    def test_build_gemini_contents_maps_roles_and_attaches_media_to_last_user_turn(self) -> None:
-        messages = [
-            ChatMessage(role="user", text="Hi"),
-            ChatMessage(role="assistant", text="Hello!"),
-            ChatMessage(role="user", text="What is in this screenshot?"),
-        ]
-        screenshot = ContextItem(kind="screenshot", content=b"\x89PNG", mime_type="image/png")
-        contents = build_gemini_contents(messages, attachments=[screenshot])
-
-        self.assertEqual([c.role for c in contents], ["user", "model", "user"])
-        self.assertEqual(len(contents[2].parts), 2)
-        self.assertEqual(contents[2].parts[0].inline_data.mime_type, "image/png")
-        self.assertEqual(contents[2].parts[1].text, "What is in this screenshot?")
-
-    def test_gemini_adapter_streams_non_empty_text_and_converts_timeouts(self) -> None:
-        fake_client = _FakeGenaiClient(
-            [
-                _FakeResponseChunk(None),
-                _FakeResponseChunk("Hello "),
-                _FakeResponseChunk(""),
-                _FakeResponseChunk("world."),
-            ]
-        )
-        adapter = GeminiLlmAdapter(
-            model="gemini-3.5-flash-lite",
-            thinking_level="minimal",
-            timeout_seconds=15.0,
-            client=fake_client,
-        )
-        deltas = list(
-            adapter.stream_text(
-                system_instruction="Be brief.",
-                messages=[ChatMessage(role="user", text="Say hi")],
-            )
-        )
-        self.assertEqual(deltas, ["Hello ", "world."])
-        self.assertEqual(fake_client.models.calls[0]["model"], "gemini-3.5-flash-lite")
-        self.assertIsNotNone(fake_client.models.last_stream)
-        self.assertTrue(fake_client.models.last_stream.closed)
-
-        timeout_client = _FakeGenaiClient([], error=httpx2.ReadTimeout("timed out"))
-        timeout_adapter = GeminiLlmAdapter(
-            model="gemini-4-helium",
-            timeout_seconds=15.0,
-            client=timeout_client,
-        )
-        with self.assertRaisesRegex(TimeoutError, "timed out after 15s"):
-            list(
-                timeout_adapter.stream_text(
-                    system_instruction="Be brief.",
-                    messages=[ChatMessage(role="user", text="Say hi")],
-                )
-            )
-
     def test_core_loads_profile_and_persists_turns_across_restarts(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
             mem = MemoryConfig(
@@ -302,12 +190,12 @@ class BrainCoreTests(unittest.TestCase):
             self.assertFalse(stream.commit())
             self.assertEqual(load_recent_turns(limit=10, db_path=mem.db_path), [])
 
-            # 2) Post-LLM / mid-TTS cancel (Gemini finished, user cancels via Alt+X during TTS).
-            llm2 = _FakeLlm([["Complete Gemini reply."]])
+            # 2) Post-LLM / mid-TTS cancel (LLM finished, user cancels via Alt+X during TTS).
+            llm2 = _FakeLlm([["Complete LLM reply."]])
             core2 = JarvisCore(llm=llm2, memory=mem)
             cancel2 = threading.Event()
             stream2 = core2.stream_turn(TurnInput(session_id=sid, text="Another question"), cancel_event=cancel2)
-            self.assertEqual(list(stream2), ["Complete Gemini reply."])
+            self.assertEqual(list(stream2), ["Complete LLM reply."])
             cancel2.set()  # Cancelled before commit() while TTS was still playing.
             self.assertTrue(stream2.result.cancelled)
             self.assertFalse(stream2.commit())
@@ -356,8 +244,11 @@ class BrainCoreTests(unittest.TestCase):
                 core.stream_turn(TurnInput(session_id=1, text="   "))
 
         llm = build_llm(LlmConfig(provider="gemini", model="gemini-3.5-flash-lite"))
+        self.assertIsInstance(llm, OpenAICompatibleLlmAdapter)
         self.assertEqual(llm.provider, "gemini")
         self.assertEqual(llm.model, "gemini-3.5-flash-lite")
+        self.assertEqual(llm.base_url, "https://generativelanguage.googleapis.com/v1beta/openai")
+        self.assertEqual(llm.api_key_env, "GEMINI_API_KEY")
 
         groq_llm = build_llm(LlmConfig(provider="groq", model="qwen/qwen3.8-27b"))
         self.assertEqual(groq_llm.provider, "groq")

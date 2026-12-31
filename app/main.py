@@ -1,4 +1,4 @@
-"""Jarvis v0.2 voice shell: Pause-Safe Live STT -> JarvisCore (Gemini) -> Streaming Kokoro TTS."""
+"""Jarvis v0.2 voice shell: Pause-Safe Live STT -> JarvisCore -> Streaming Piper TTS."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ import threading
 import time
 from typing import Literal
 
-from google.genai import errors as genai_errors
 from pynput import keyboard
 import sounddevice as sd
 
@@ -37,7 +36,7 @@ def _active_config_label() -> str:
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Jarvis v0.2: cascaded offline STT -> Gemini Core -> offline TTS voice shell."
+        description="Jarvis v0.2: cascaded offline STT -> Jarvis Core -> offline TTS voice shell."
     )
     parser.add_argument(
         "--input-device",
@@ -97,7 +96,7 @@ def run_text_shell() -> None:
             res = stream.result
             ttft = f"{res.ttft_seconds:.2f}s" if res.ttft_seconds is not None else "n/a"
             print(f"[TIMERS] llm_ttft={ttft} | llm_total={res.llm_seconds:.2f}s | saved={saved}")
-        except (TimeoutError, genai_errors.APIError, FileNotFoundError, RuntimeError, ValueError) as exc:
+        except (TimeoutError, FileNotFoundError, RuntimeError, ValueError) as exc:
             elapsed = time.perf_counter() - t0
             print(f"\n[ERR] Failed after {elapsed:.2f}s (nothing saved): {exc}")
 
@@ -296,7 +295,6 @@ def run_voice_shell(
                         )
                 except (
                     TimeoutError,
-                    genai_errors.APIError,
                     FileNotFoundError,
                     RuntimeError,
                     ValueError,

@@ -70,7 +70,7 @@ class ConfigTests(unittest.TestCase):
                 load_config(bad_speed)
 
             bad_timeout = Path(tmp_dir) / "bad_timeout.toml"
-            bad_timeout.write_text('[llm]\nprovider = "gemini"\ntimeout_seconds = 5.0\n', encoding="utf-8")
+            bad_timeout.write_text("[llm]\ntimeout_seconds = 0.0\n", encoding="utf-8")
             with self.assertRaises(ValueError):
                 load_config(bad_timeout)
 

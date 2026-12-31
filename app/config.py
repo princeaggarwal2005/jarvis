@@ -17,7 +17,6 @@ VALID_STT_BACKENDS = {"parakeet", "groq"}
 VALID_TTS_BACKENDS = {"piper"}
 VALID_LLM_PROVIDERS = {"gemini", "groq", "openai", "openai_compatible"}
 VALID_THINKING_LEVELS = {"", "none", "minimal", "low", "medium", "high"}
-MIN_GEMINI_TIMEOUT_SECONDS = 10.0
 
 
 @dataclass(frozen=True)
@@ -115,11 +114,6 @@ def _validate(cfg: JarvisConfig) -> JarvisConfig:
         )
     if cfg.llm.timeout_seconds <= 0:
         raise ValueError(f"llm.timeout_seconds must be positive, got {cfg.llm.timeout_seconds}.")
-    if cfg.llm.provider == "gemini" and cfg.llm.timeout_seconds < MIN_GEMINI_TIMEOUT_SECONDS:
-        raise ValueError(
-            f"llm.timeout_seconds must be at least {MIN_GEMINI_TIMEOUT_SECONDS:.0f}s "
-            f"for Gemini API, got {cfg.llm.timeout_seconds}."
-        )
     if cfg.llm.max_steps <= 0:
         raise ValueError("llm.max_steps must be positive.")
     if cfg.memory.recent_turns < 0:

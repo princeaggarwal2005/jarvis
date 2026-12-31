@@ -15,7 +15,7 @@ A local-first, low-latency voice assistant for Windows 11 built on a **cascaded 
   - `Alt+X`: Cancel recording or abort mid-reply speech (**saves nothing** to SQLite).
 - **Editable prompts & inspectable memory:**
   - `prompts/system.md`: Plain Markdown system prompt—edit anytime and it reloads live on your very next turn.
-  - `memory/conversations.db`: SQLite conversation history (last `20` turns passed as native `user`/`model` messages).
+  - `memory/conversations.db`: SQLite conversation history (last `20` turns passed as native `user`/`assistant` messages).
   - `memory/profile.md`: Human-editable durable personal facts injected as passive reference data.
 - **Engineering journal:** Real locally measured benchmarks and architectural trade-offs live in [ENGINEERING_JOURNAL.md](ENGINEERING_JOURNAL.md).
 
@@ -31,7 +31,7 @@ A local-first, low-latency voice assistant for Windows 11 built on a **cascaded 
            ▼                                │
 [ Core: app/brain/ ]  (ZERO UI/audio imports — enforced by AST test)
   ├─ core.py  (JarvisCore + TurnStream + live prompts/system.md reload)
-  ├─ llm.py   (OpenAICompatibleLlmAdapter + GeminiLlmAdapter)
+  ├─ llm.py   (OpenAICompatibleLlmAdapter — zero SDK deps)
   └─ types.py (ChatMessage, ContextItem, TurnInput, TurnResult)
            │
            ▼
