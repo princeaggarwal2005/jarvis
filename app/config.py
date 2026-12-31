@@ -15,9 +15,9 @@ EXAMPLE_CONFIG_PATH = Path("config.example.toml")
 
 VALID_STT_BACKENDS = {"parakeet", "groq"}
 VALID_TTS_BACKENDS = {"piper"}
-VALID_LLM_PROVIDERS = {"gemini"}
-VALID_THINKING_LEVELS = {"", "minimal", "low", "medium", "high"}
-MIN_LLM_TIMEOUT_SECONDS = 10.0
+VALID_LLM_PROVIDERS = {"gemini", "groq", "openai", "openai_compatible"}
+VALID_THINKING_LEVELS = {"", "none", "minimal", "low", "medium", "high"}
+MIN_GEMINI_TIMEOUT_SECONDS = 10.0
 
 
 @dataclass(frozen=True)
@@ -48,9 +48,11 @@ class TtsConfig:
 
 @dataclass(frozen=True)
 class LlmConfig:
-    provider: str = "gemini"
-    model: str = "gemini-3.5-flash-lite"
-    thinking_level: str = "minimal"
+    provider: str = "groq"
+    model: str = "qwen/qwen3.8-27b"
+    base_url: str = ""
+    api_key_env: str = ""
+    thinking_level: str = "none"
     timeout_seconds: float = 20.0
     system_prompt_path: Path = Path("prompts/system.md")
     max_steps: int = 6
@@ -104,15 +106,19 @@ def _validate(cfg: JarvisConfig) -> JarvisConfig:
         )
     if not cfg.llm.model.strip():
         raise ValueError("llm.model must not be empty.")
+    if cfg.llm.provider == "openai_compatible" and not cfg.llm.base_url.strip():
+        raise ValueError("llm.base_url is required when llm.provider is 'openai_compatible'.")
     if cfg.llm.thinking_level not in VALID_THINKING_LEVELS:
         raise ValueError(
             f"Unsupported llm.thinking_level {cfg.llm.thinking_level!r}; "
             f"expected one of {sorted(VALID_THINKING_LEVELS)}."
         )
-    if cfg.llm.timeout_seconds < MIN_LLM_TIMEOUT_SECONDS:
+    if cfg.llm.timeout_seconds <= 0:
+        raise ValueError(f"llm.timeout_seconds must be positive, got {cfg.llm.timeout_seconds}.")
+    if cfg.llm.provider == "gemini" and cfg.llm.timeout_seconds < MIN_GEMINI_TIMEOUT_SECONDS:
         raise ValueError(
-            f"llm.timeout_seconds must be at least {MIN_LLM_TIMEOUT_SECONDS:.0f}s "
-            f"(Gemini API minimum deadline), got {cfg.llm.timeout_seconds}."
+            f"llm.timeout_seconds must be at least {MIN_GEMINI_TIMEOUT_SECONDS:.0f}s "
+            f"for Gemini API, got {cfg.llm.timeout_seconds}."
         )
     if cfg.llm.max_steps <= 0:
         raise ValueError("llm.max_steps must be positive.")
@@ -170,8 +176,10 @@ def load_config(config_path: Path | None = None) -> JarvisConfig:
             model_path=str(tts_raw.get("model_path", defaults.tts.model_path)),
         ),
         llm=LlmConfig(
-            provider=str(llm_raw.get("provider", defaults.llm.provider)),
+            provider=str(llm_raw.get("provider", defaults.llm.provider)).strip().lower(),
             model=str(llm_raw.get("model", defaults.llm.model)),
+            base_url=str(llm_raw.get("base_url", defaults.llm.base_url)).strip(),
+            api_key_env=str(llm_raw.get("api_key_env", defaults.llm.api_key_env)).strip(),
             thinking_level=str(
                 llm_raw.get("thinking_level", defaults.llm.thinking_level)
             ).strip().lower(),

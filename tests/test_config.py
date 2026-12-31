@@ -25,9 +25,9 @@ class ConfigTests(unittest.TestCase):
         self.assertEqual(cfg.tts.voice, "en_US-lessac-medium")
         self.assertAlmostEqual(cfg.tts.speed, 1.0)
         self.assertEqual(cfg.tts.threads, 4)
-        self.assertEqual(cfg.llm.provider, "gemini")
-        self.assertEqual(cfg.llm.model, "gemini-3.5-flash-lite")
-        self.assertEqual(cfg.llm.thinking_level, "minimal")
+        self.assertEqual(cfg.llm.provider, "groq")
+        self.assertEqual(cfg.llm.model, "qwen/qwen3.8-27b")
+        self.assertEqual(cfg.llm.thinking_level, "none")
         self.assertAlmostEqual(cfg.llm.timeout_seconds, 20.0)
         self.assertEqual(cfg.llm.system_prompt_path, Path("prompts/system.md"))
         self.assertEqual(cfg.llm.max_steps, 6)
@@ -70,9 +70,14 @@ class ConfigTests(unittest.TestCase):
                 load_config(bad_speed)
 
             bad_timeout = Path(tmp_dir) / "bad_timeout.toml"
-            bad_timeout.write_text("[llm]\ntimeout_seconds = 5.0\n", encoding="utf-8")
+            bad_timeout.write_text('[llm]\nprovider = "gemini"\ntimeout_seconds = 5.0\n', encoding="utf-8")
             with self.assertRaises(ValueError):
                 load_config(bad_timeout)
+
+            missing_base_url = Path(tmp_dir) / "missing_base_url.toml"
+            missing_base_url.write_text('[llm]\nprovider = "openai_compatible"\n', encoding="utf-8")
+            with self.assertRaises(ValueError):
+                load_config(missing_base_url)
 
             bad_thinking = Path(tmp_dir) / "bad_thinking.toml"
             bad_thinking.write_text('[llm]\nthinking_level = "turbo"\n', encoding="utf-8")

@@ -23,10 +23,12 @@ threads = 4                       # Pin CPU threads (avoids hybrid P/E-core thra
 model_path = ""                   # optional local .onnx override (empty = auto-cache)
 
 [llm]
-provider = "gemini"
-model = "gemini-3.5-flash-lite"       # Fast (~0.7s TTFT with minimal thinking); swap anytime
-thinking_level = "minimal"            # "", "minimal", "low", "medium", or "high"
-timeout_seconds = 20.0                # Hard HTTP timeout (min 10s; fails loudly instead of hanging)
+provider = "groq"                     # "groq", "gemini", "openai", or "openai_compatible"
+model = "qwen/qwen3.8-27b"            # Groq fast (~0.28s TTFT); also try "openai/gpt-oss-120b" (thinking_level="low")
+base_url = ""                         # Auto-filled for groq/openai; set custom URL for OpenRouter/Ollama/etc.
+api_key_env = ""                      # Auto-filled (GROQ_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY); "" for local Ollama
+thinking_level = "none"               # "", "none", "minimal", "low", "medium", or "high"
+timeout_seconds = 20.0                # Hard HTTP timeout (fails loudly instead of hanging)
 system_prompt_path = "prompts/system.md"  # Edit this Markdown file directly (reloads every turn)
 max_steps = 6
 

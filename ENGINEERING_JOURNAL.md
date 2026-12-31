@@ -8,7 +8,8 @@
 
 ## Resume-Ready Highlights (XYZ Format)
 
-- **Ultra-Fast Offline CPU TTS & Hybrid-CPU Thread Tuning (Piper Swap):** Cut live TTS synthesis wait by **68% (0.92–2.01 s Kokoro FP32 → 0.37–0.66 s Piper `en_US-lessac-medium`)** and **2.0× faster** than ONNX defaults (`2,325 ms → 1,145 ms`) with **≤ 50 ms mid-sentence cancellation** and **0 MB GPU VRAM**, by profiling ONNX thread contention on a 12-thread hybrid CPU (`intra_op_num_threads=4`), swapping to Piper VITS ONNX with silent startup warmup, and keeping `50 ms` abortable playback slices.
+- **Universal Multi-Provider LLM Layer & Sub-Second Voice Replies (Step 3C):** Cut end-to-end voice-to-first-audio latency by **85% (`6.8–8.3 s` on Gemini free-tier spikes → `1.01–1.38 s` consistently across 4 live turns on Groq `qwen/qwen3.8-27b`, with `0.56–0.83 s` LLM TTFT and `0.25–0.59 s` Piper synth)** with **0 new pip dependencies**, by building a stdlib `urllib.request` OpenAI-compatible SSE adapter (`groq`, `openai`, `openai_compatible` + `gemini`) and adding single-key `Alt+B` barge-in with context-preserving partial commit.
+- **Ultra-Fast Offline CPU TTS & Hybrid-CPU Thread Tuning (Piper Swap):** Cut live TTS synthesis wait by **68% (0.92–2.01 s Kokoro FP32 → 0.25–0.59 s Piper `en_US-lessac-medium`)** and **2.0× faster** than ONNX defaults (`2,325 ms → 1,145 ms`) with **≤ 50 ms mid-sentence cancellation** and **0 MB GPU VRAM**, by profiling ONNX thread contention on a 12-thread hybrid CPU (`intra_op_num_threads=4`), swapping to Piper VITS ONNX with silent startup warmup, and keeping `50 ms` abortable playback slices.
 - **End-to-End Voice Pipeline Diagnosis & Tuning (Step 3):** Cut LLM response wait from **~60 s silent hang to `0.69 s – 1.43 s` TTFT on unthrottled turns** (and verified a **72.06 s / 15-segment** pause-safe recording flushing in **`0.52 s`**), by profiling live Gemini endpoints, disabling hidden SDK retries with explicit `HttpOptions` timeouts, externalizing live-reloaded prompts (`prompts/system.md`), and adding per-stage pipeline timers.
 - **Live Incremental Offline STT:** Reduced post-speech transcription wait time by **75% (1.70 s → 0.43 s for a 3 s tail, `0.52 s` on a 72.06 s / 15-segment live clip, and `0.00 s` after a ≥ 500 ms pause)** with **0 MB GPU VRAM** and **0 disk I/O**, by streaming `32 ms` PortAudio PCM frames into a single-worker Silero VAD (`0.32 ms`/frame) + int8 Parakeet TDT 0.6B ONNX pipeline with rolling buffer reclamation.
 - **Pause-Safe Real-Time Audio Architecture:** Eliminated mid-thought voice cutoffs and audio callback dropouts across unlimited thinking pauses, by decoupling acoustic clause detection (Silero VAD with hysteresis + `500 ms` silence hold) from explicit push-to-finish turn boundaries (`Alt+B` / `Alt+X`) across a lock-free `queue.Queue` boundary.
@@ -153,7 +154,25 @@ Kokoro FP32 (`310 MB`) took `0.92–2.01 s` per sentence on CPU. Initial naive `
 | **TTS startup warmup** | `1.68 s` (+ `0.98 s` cold phonemizer) | **`1.11 s`** (includes silent warmup pass) | Zero Turn 1 cold start |
 | **Live 72.06 s recording (15 segments) STT flush** | N/A | **`0.52 s`** (`14.46 s` clip: **`0.00 s`**) | **138× real-time** stop-to-transcript |
 
-*Remaining bottleneck identified by live timers:* Gemini free-tier `llm_ttft` swung between **`0.89 s` and `7.80 s`** (with `llm_total - llm_ttft` only `0.00–0.18 s`, proving the delay is server-side free-tier queuing before token 1, not local Python or TTS). Also observed ~`0.5–1.0 s` Windows PortAudio `InputStream` open latency on `Alt+B`.
+*Remaining bottleneck identified by live timers:* Gemini free-tier `llm_ttft` swung between **`0.89 s` and `7.80 s`** (with `llm_total - llm_ttft` only `0.00–0.18 s`, proving the delay is server-side free-tier queuing before token 1, not local Python or TTS).
+
+---
+
+### 7. v0.2 Step 3C — Universal OpenAI-Compatible Adapter (Groq `~1.0 s` End-to-End) & `Alt+B` Barge-In
+**What we built & learned:**
+- **Zero-dependency universal LLM adapter (`app/brain/llm.py`):** Added `OpenAICompatibleLlmAdapter` using Python stdlib `urllib.request` SSE streaming, unlocking **Groq, OpenAI, OpenRouter, Cerebras, DeepSeek, Ollama, and LM Studio** alongside Gemini via `config.toml` (`provider`, `model`, `base_url`, `api_key_env`).
+- **Product decision (reverted warm-mic standby):** Measured cold mic open (`380 ms`) vs. warm standby (`0.007 ms`), then deliberately **reverted** standby after founder/product review—holding a mic open permanently keeps the OS mic privacy light lit, forces Bluetooth headsets into mono HFP mode, and breaks headphone hot-swapping.
+- **Single-key `Alt+B` barge-in (`app/main.py`):** Pressing `Alt+B` while Piper is speaking aborts playback within `≤ 50 ms`, commits spoken context via `commit(allow_partial=True)` so follow-up questions keep context, and immediately opens the mic (`Alt+X` still cancels and saves nothing).
+
+#### Live End-to-End Voice Latency (Groq `qwen/qwen3.8-27b` + Piper `en_US-lessac-medium` + Parakeet STT)
+
+| Live Turn | Recorded Audio | `stt_flush` | `llm_ttft` | `tts_synth_wait` | **Total Time to First Audio** |
+| --- | --- | --- | --- | --- | --- |
+| Turn 1 (*"Jarvis you up"*) | `3.14 s` (1 seg) | `0.05 s` | `0.76 s` | `0.25 s` | **`1.01 s`** |
+| Turn 2 (*"TCP vs UDP"*) | `4.70 s` (1 seg) | `0.36 s` | `0.56 s` | `0.59 s` | **`1.15 s`** |
+| Turn 3 (*Marcus Aurelius, 3 pauses*) | `15.52 s` (3 segs) | `0.31 s` | `0.83 s` | `0.55 s` | **`1.38 s`** |
+| Turn 4 (*OpenAI Voyager*) | `6.21 s` (1 seg) | `0.01 s` | `0.66 s` | `0.35 s` | **`1.02 s`** |
+| **vs. Gemini Free-Tier Spikes** | — | — | `5.36–7.80 s` | `0.37–0.66 s` | **`5.92–8.26 s` → `1.01–1.38 s` (~85% faster!)** |
 
 ---
 

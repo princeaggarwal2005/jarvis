@@ -4,16 +4,26 @@ from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+import io
+import json
 from pathlib import Path
 import tempfile
 import threading
 import unittest
+import urllib.error
 
 import httpx2
 import numpy as np
 
 from app.brain.core import JarvisCore, build_system_instruction, load_system_prompt
-from app.brain.llm import GeminiLlmAdapter, build_gemini_contents, build_llm
+from app.brain.llm import (
+    GeminiLlmAdapter,
+    OpenAICompatibleLlmAdapter,
+    build_gemini_contents,
+    build_llm,
+    build_openai_messages,
+    iter_sse_deltas,
+)
 from app.brain.types import ChatMessage, ContextItem, TurnInput
 from app.config import LlmConfig, MemoryConfig
 from app.memory.store import append_profile_fact, load_recent_turns
@@ -292,7 +302,7 @@ class BrainCoreTests(unittest.TestCase):
             self.assertFalse(stream.commit())
             self.assertEqual(load_recent_turns(limit=10, db_path=mem.db_path), [])
 
-            # 2) Post-LLM / mid-TTS cancel (Gemini finished, user cancels during Kokoro speech).
+            # 2) Post-LLM / mid-TTS cancel (Gemini finished, user cancels via Alt+X during TTS).
             llm2 = _FakeLlm([["Complete Gemini reply."]])
             core2 = JarvisCore(llm=llm2, memory=mem)
             cancel2 = threading.Event()
@@ -302,6 +312,10 @@ class BrainCoreTests(unittest.TestCase):
             self.assertTrue(stream2.result.cancelled)
             self.assertFalse(stream2.commit())
             self.assertEqual(load_recent_turns(limit=10, db_path=mem.db_path), [])
+
+            # 3) Barge-in (Alt+B during speech) preserves context via allow_partial=True.
+            self.assertTrue(stream2.commit(allow_partial=True))
+            self.assertEqual(len(load_recent_turns(limit=10, db_path=mem.db_path)), 2)
 
     def test_turn_stream_plugs_directly_into_speaker_speak_stream(self) -> None:
         with tempfile.TemporaryDirectory() as tmp_dir:
@@ -341,11 +355,132 @@ class BrainCoreTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 core.stream_turn(TurnInput(session_id=1, text="   "))
 
-        llm = build_llm(LlmConfig(provider="gemini", model="gemini-4-helium"))
+        llm = build_llm(LlmConfig(provider="gemini", model="gemini-3.5-flash-lite"))
         self.assertEqual(llm.provider, "gemini")
-        self.assertEqual(llm.model, "gemini-4-helium")
+        self.assertEqual(llm.model, "gemini-3.5-flash-lite")
+
+        groq_llm = build_llm(LlmConfig(provider="groq", model="qwen/qwen3.8-27b"))
+        self.assertEqual(groq_llm.provider, "groq")
+        self.assertEqual(groq_llm.model, "qwen/qwen3.8-27b")
+        self.assertIsInstance(groq_llm, OpenAICompatibleLlmAdapter)
+        self.assertEqual(groq_llm.base_url, "https://api.groq.com/openai/v1")
+        self.assertEqual(groq_llm.api_key_env, "GROQ_API_KEY")
+
+        openai_llm = build_llm(LlmConfig(provider="openai", model="gpt-4o-mini"))
+        self.assertIsInstance(openai_llm, OpenAICompatibleLlmAdapter)
+        self.assertEqual(openai_llm.base_url, "https://api.openai.com/v1")
+        self.assertEqual(openai_llm.api_key_env, "OPENAI_API_KEY")
+
+        local_llm = build_llm(
+            LlmConfig(
+                provider="openai_compatible",
+                model="llama3",
+                base_url="http://localhost:11434/v1/",
+                api_key_env="",
+            )
+        )
+        self.assertIsInstance(local_llm, OpenAICompatibleLlmAdapter)
+        self.assertEqual(local_llm.base_url, "http://localhost:11434/v1")
+        self.assertEqual(local_llm.api_key_env, "")
+
         with self.assertRaises(ValueError):
             build_llm(LlmConfig(provider="other_provider"))
+
+    def test_openai_compatible_messages_sse_streaming_and_errors(self) -> None:
+        screenshot = ContextItem(kind="screenshot", content=b"PNG", mime_type="image/png")
+        msgs = build_openai_messages(
+            "System prompt",
+            [ChatMessage(role="user", text="Look at this")],
+            attachments=[screenshot],
+        )
+        self.assertEqual(msgs[0], {"role": "system", "content": "System prompt"})
+        self.assertEqual(msgs[1]["content"][0]["type"], "image_url")
+        self.assertTrue(msgs[1]["content"][0]["image_url"]["url"].startswith("data:image/png;base64,"))
+        self.assertEqual(msgs[1]["content"][1], {"type": "text", "text": "Look at this"})
+
+        sse_lines = [
+            b": keep-alive\n",
+            b"\n",
+            b'data: {"choices":[{"delta":{"reasoning":"internal thought"}}]}\n',
+            b'data: {"choices":[{"delta":{"content":"Right away, "}}]}\n',
+            b'data: {"choices":[{"delta":{"content":"sir."}}]}\n',
+            b"data: [DONE]\n",
+            b'data: {"choices":[{"delta":{"content":"ignored after done"}}]}\n',
+        ]
+        self.assertEqual(list(iter_sse_deltas(sse_lines)), ["Right away, ", "sir."])
+
+        class _FakeHttpResponse:
+            def __init__(self, lines: list[bytes]) -> None:
+                self._lines = lines
+                self.closed = False
+
+            def __iter__(self) -> Iterator[bytes]:
+                return iter(self._lines)
+
+            def close(self) -> None:
+                self.closed = True
+
+        captured: list[tuple[str, dict[str, str], dict[str, object], float]] = []
+        fake_resp = _FakeHttpResponse(sse_lines)
+
+        def fake_opener(req: object, timeout: float) -> _FakeHttpResponse:
+            body = json.loads(req.data.decode("utf-8"))  # type: ignore[attr-defined]
+            captured.append((req.full_url, dict(req.header_items()), body, timeout))  # type: ignore[attr-defined]
+            return fake_resp
+
+        adapter = OpenAICompatibleLlmAdapter(
+            provider="openai_compatible",
+            model="qwen/qwen3.8-27b",
+            base_url="http://localhost:11434/v1",
+            api_key_env="",
+            thinking_level="none",
+            timeout_seconds=12.0,
+            opener=fake_opener,
+        )
+        out = list(
+            adapter.stream_text(
+                system_instruction="Be brief.",
+                messages=[ChatMessage(role="user", text="Hi")],
+            )
+        )
+        self.assertEqual(out, ["Right away, ", "sir."])
+        self.assertTrue(fake_resp.closed)
+        self.assertEqual(captured[0][0], "http://localhost:11434/v1/chat/completions")
+        self.assertNotIn("Authorization", captured[0][1])
+        self.assertEqual(captured[0][2]["reasoning_effort"], "none")
+        self.assertEqual(captured[0][3], 12.0)
+
+        # HTTP error surfaces response body clearly.
+        def failing_http(req: object, timeout: float) -> object:
+            raise urllib.error.HTTPError(
+                "http://localhost/v1/chat/completions",
+                429,
+                "Too Many Requests",
+                hdrs={},  # type: ignore[arg-type]
+                fp=io.BytesIO(b'{"error":"rate_limited"}'),
+            )
+
+        err_adapter = OpenAICompatibleLlmAdapter(
+            provider="groq",
+            model="qwen/qwen3.8-27b",
+            base_url="https://api.groq.com/openai/v1",
+            api_key_env="",
+            opener=failing_http,
+        )
+        with self.assertRaisesRegex(RuntimeError, "HTTP 429.*rate_limited"):
+            list(err_adapter.stream_text(system_instruction="Hi", messages=[ChatMessage("user", "Hi")]))
+
+        # Timeout error raises built-in TimeoutError cleanly.
+        timeout_adapter = OpenAICompatibleLlmAdapter(
+            provider="groq",
+            model="qwen/qwen3.8-27b",
+            base_url="https://api.groq.com/openai/v1",
+            api_key_env="",
+            timeout_seconds=5.0,
+            opener=lambda req, timeout: (_ for _ in ()).throw(TimeoutError("timed out")),
+        )
+        with self.assertRaisesRegex(TimeoutError, "timed out after 5s"):
+            list(timeout_adapter.stream_text(system_instruction="Hi", messages=[ChatMessage("user", "Hi")]))
 
 
 if __name__ == "__main__":

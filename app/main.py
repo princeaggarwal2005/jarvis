@@ -70,7 +70,8 @@ def run_text_shell() -> None:
     )
     session_id = core.start_session(mode="text_v02")
     print(
-        f"Jarvis v0.2 [text] | model={cfg.llm.model} (thinking={cfg.llm.thinking_level or 'default'}, "
+        f"Jarvis v0.2 [text] | provider={cfg.llm.provider} model={cfg.llm.model} "
+        f"(thinking={cfg.llm.thinking_level or 'default'}, "
         f"timeout={cfg.llm.timeout_seconds:.0f}s) | session={session_id}"
     )
     print(f"Config : {_active_config_label()}")
@@ -147,9 +148,14 @@ def run_voice_shell(
     events: queue.Queue[Literal["toggle", "cancel"]] = queue.Queue()
     is_responding = threading.Event()
     reply_cancel = threading.Event()
+    barge_in = threading.Event()
 
     def on_voice_hotkey() -> None:
-        if not is_responding.is_set():
+        if is_responding.is_set():
+            if not barge_in.is_set():
+                barge_in.set()
+                reply_cancel.set()
+        else:
             events.put("toggle")
 
     def on_cancel_hotkey() -> None:
@@ -166,7 +172,7 @@ def run_voice_shell(
     )
 
     print(
-        f"\nJarvis v0.2 ready | model={cfg.llm.model} "
+        f"\nJarvis v0.2 ready | provider={cfg.llm.provider} model={cfg.llm.model} "
         f"(thinking={cfg.llm.thinking_level or 'default'}, timeout={cfg.llm.timeout_seconds:.0f}s) | "
         f"session={session_id}"
     )
@@ -175,7 +181,7 @@ def run_voice_shell(
     print(f"Input  : [{input_device if input_device is not None else 'default'}] {in_name}")
     print(f"Output : [{output_device if output_device is not None else 'default'}] {out_name}")
     print(
-        f"Hotkeys: {cfg.hotkeys.voice} (start/stop) | "
+        f"Hotkeys: {cfg.hotkeys.voice} (start/stop/barge-in) | "
         f"{cfg.hotkeys.cancel} (cancel rec/speech) | Ctrl+C to quit"
     )
 
@@ -241,7 +247,7 @@ def run_voice_shell(
 
                 print(f"You> {user_text}", flush=True)
                 print(
-                    f"[TIMER] 2. Calling LLM    : {cfg.llm.model} "
+                    f"[TIMER] 2. Calling LLM    : {cfg.llm.provider}/{cfg.llm.model} "
                     f"(thinking={cfg.llm.thinking_level or 'default'}, timeout={cfg.llm.timeout_seconds:.0f}s)...",
                     flush=True,
                 )
@@ -249,6 +255,7 @@ def run_voice_shell(
 
                 reply_started = time.perf_counter()
                 reply_cancel.clear()
+                barge_in.clear()
                 is_responding.set()
                 try:
                     turn_stream = core.stream_turn(
@@ -260,7 +267,11 @@ def run_voice_shell(
                     print()
 
                     turn_res = turn_stream.result
-                    if speech.cancelled or turn_res.cancelled:
+                    if barge_in.is_set():
+                        saved = turn_stream.commit(allow_partial=True)
+                        print(f"[JARVIS] Interrupted (barge-in, saved={saved}) — opening mic...")
+                        events.put("toggle")
+                    elif speech.cancelled or turn_res.cancelled:
                         play_cue("cancel", output_device=output_device)
                         print(
                             f"[JARVIS] Cancelled after {time.perf_counter() - turn_started:.2f}s "
@@ -299,6 +310,7 @@ def run_voice_shell(
                 finally:
                     is_responding.clear()
                     reply_cancel.clear()
+                    barge_in.clear()
     finally:
         hotkeys.stop()
         recorder.on_chunk = None

@@ -118,12 +118,12 @@ class TurnStream:
             cancelled=cancelled,
         )
 
-    def commit(self) -> bool:
-        """Persist user + assistant turns to SQLite only if the turn completed without cancel."""
+    def commit(self, *, allow_partial: bool = False) -> bool:
+        """Persist user + assistant turns to SQLite (skips cancelled turns unless allow_partial=True)."""
         if self._committed:
             return False
         res = self.result
-        if res.cancelled or not res.assistant_text:
+        if (res.cancelled and not allow_partial) or not res.assistant_text:
             return False
         append_turn(self._session_id, "user", res.user_text, db_path=self._memory.db_path)
         append_turn(
