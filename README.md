@@ -1,91 +1,54 @@
-# Jarvis (v0.2)
+# Jarvis
 
-A local-first, low-latency voice assistant for Windows 11 built on a **cascaded voice pipeline** with strict Core/Shell separation:
+> **Status: Active Development (`v0.2`)** — Building a local-first, ambient personal AI engineering copilot from first principles in Python.
 
-`Pause-Safe Live STT (Parakeet + Silero VAD) → Jarvis Core (Swappable LLM + SQLite/Markdown Memory) → Pipelined Offline TTS (Piper)`
+Jarvis runs on a **cascaded voice pipeline** with strict Core/Shell separation (`~1.0–1.4 s` end-to-end voice latency, `0 MB` GPU VRAM):
 
-*(The original Gemini Live WebSocket baseline is preserved in git history under tag [`v0.1`](../../releases/tag/v0.1).)*
+`Pause-Safe Live STT (Silero VAD + Parakeet CPU) → Jarvis Core (Universal OpenAI-Compatible LLM + SQLite/Markdown Memory) → Pipelined Offline TTS (Piper CPU)`
 
-## Features
-- **Pause-safe live incremental STT (`0 MB` GPU VRAM):** Streams `16 kHz` mono `int16` audio in `32 ms` blocks through Silero VAD + int8 `nemo-parakeet-tdt-0.6b-v2` on CPU. Completed clauses transcribe in the background while you pause to think—pressing `Alt+B` flushes only the final tail (`0.00–0.52 s` even on 72-second recordings).
-- **Universal streaming LLM layer (`~1.0 s` end-to-end on Groq):** Supports **Groq**, **Gemini**, **OpenAI**, and any **OpenAI-compatible** endpoint (OpenRouter, Cerebras, DeepSeek, local Ollama/LM Studio) purely via `config.toml`, with hard HTTP timeouts and zero hidden retries.
-- **Ultra-fast interruptible offline TTS (`0 MB` GPU VRAM):** Pipelined `piper-tts` (`en_US-lessac-medium`, pinned `4` CPU threads) starts speaking Sentence 1 while Sentence 2 is still generating/synthesizing (`0.25–0.59 s` synth wait), with `≤ 50 ms` mid-sentence abort slices.
-- **Global hotkeys (`pynput`):**
-  - `Alt+B`: Start recording, finish recording & send, or **barge in** while Jarvis is speaking (aborts playback within `≤ 50 ms`, saves spoken context, and opens the mic immediately).
-  - `Alt+X`: Cancel recording or abort mid-reply speech (**saves nothing** to SQLite).
-- **Editable prompts & inspectable memory:**
-  - `prompts/system.md`: Plain Markdown system prompt—edit anytime and it reloads live on your very next turn.
-  - `memory/conversations.db`: SQLite conversation history (last `20` turns passed as native `user`/`assistant` messages).
-  - `memory/profile.md`: Human-editable durable personal facts injected as passive reference data.
-- **Engineering journal:** Real locally measured benchmarks and architectural trade-offs live in [ENGINEERING_JOURNAL.md](ENGINEERING_JOURNAL.md).
+*(The original Gemini Live WebSocket baseline is preserved under git tag [`v0.1`](../../releases/tag/v0.1).)*
 
-## Architecture
+---
 
-```text
-[ Shell: app/main.py ]
-  ├─ PauseSafeRecorder (32 ms PCM, on-demand mic)
-  ├─ ParakeetStt + Silero VAD (live background worker, CPU)
-  ├─ Speaker + AudioPlayer (Piper ONNX, 50 ms abortable slices, CPU)
-  └─ GlobalHotKeys (Alt+B toggle/barge-in, Alt+X cancel)
-           │ TurnInput                      ▲ TurnStream (Iterator[str])
-           ▼                                │
-[ Core: app/brain/ ]  (ZERO UI/audio imports — enforced by AST test)
-  ├─ core.py  (JarvisCore + TurnStream + live prompts/system.md reload)
-  ├─ llm.py   (OpenAICompatibleLlmAdapter — zero SDK deps)
-  └─ types.py (ChatMessage, ContextItem, TurnInput, TurnResult)
-           │
-           ▼
-[ Memory: app/memory/store.py ]
-  ├─ memory/conversations.db (SQLite)
-  └─ memory/profile.md       (Markdown)
-```
+## What Works Today (`v0.2`)
+- **Pause-safe live offline STT (`0 MB` VRAM):** Streams `16 kHz` / `32 ms` audio through Silero VAD + int8 Parakeet TDT 0.6B on CPU (`0.00–0.52 s` stop-to-transcript flush even on 72-second recordings).
+- **Zero-dependency universal LLM layer:** Single `OpenAICompatibleLlmAdapter` (`urllib.request`) supporting Groq, OpenAI, Gemini's OpenAI endpoint, OpenRouter, Ollama, and LM Studio via `config.toml`.
+- **Interruptible offline CPU TTS (`0 MB` VRAM):** Pipelined Piper VITS ONNX (`threads=4`, `0.25–0.59 s` synth wait, `≤ 50 ms` cancel/barge-in slices), supporting British Jarvis voices (`en_GB-alan-medium`) and live-reloaded `prompts/system.md`.
+- **Hotkeys & local memory:** `Alt+B` (record / send / barge-in), `Alt+X` (cancel saving nothing), SQLite turn history, inspectable `memory/profile.md`, and dynamic local date/time injection.
+- **Verified architecture:** `40/40` offline unit tests (`< 1 s`) including AST tests enforcing zero UI/audio imports in `app/brain/`.
 
-## Windows Setup (PowerShell)
+---
 
-1. Create and activate a virtual environment (Python 3.13+):
-   ```powershell
-   python -m venv .venv
-   .\.venv\Scripts\Activate.ps1
-   ```
-2. Install pinned dependencies:
-   ```powershell
-   .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-   ```
-3. Configure API key(s) in `.env` (gitignored):
-   ```powershell
-   Copy-Item .env.example .env
-   ```
-   Set `GROQ_API_KEY` (default fast provider) and/or `GEMINI_API_KEY`.
-4. *(Optional)* Customize settings locally in `config.toml` (gitignored):
-   ```powershell
-   Copy-Item config.example.toml config.toml
-   ```
-   Edit `prompts/system.md` anytime to tune Jarvis's voice persona (reloads live on every turn).
+## Grand Vision (In Progress)
+Where Jarvis is headed next — see [plan.md](plan.md) for the full step-by-step engineering roadmap:
 
-## Usage
+- **Native Tools & MCP:** Live web search, GitHub-aware URL/repo reader, clipboard reader, scoped local file inspection, and `stdio` MCP plugins (starting with local codebase Q&A).
+- **Smart Inspectable Memory:** Named topic sessions (switchable by click or voice), SQLite `FTS5` past-chat search, and zero-latency background profile updates.
+- **"Eyes" & Context Staging Tray:** Drag-crop any region on screen (`Alt+S`), stage clipboard snippets or files as chips, and ship them together with a pause-safe voice prompt.
+- **Ambient Liquid Glass Desktop UI:** A whisper-thin translucent frosted-glass sidebar docked on the right edge of the screen (hover/hotkey to expand, live chat + session switcher + voice/text input).
+- **Fluid Dual-Mode Voice & Multi-Device Ecosystem:** Pair pause-safe Brain-Dump mode with a Smart Turn v3 Conversation Mode, expand cleanly to **Ubuntu Linux**, and connect **Android / Tablet** thin clients to one shared local Jarvis Core & memory.
 
-**Start Jarvis v0.2 (voice shell):**
+---
+
+## Quick Start (Windows / Python 3.13+)
+
 ```powershell
-.\.venv\Scripts\python.exe -m app.main
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+Copy-Item .env.example .env                 # Add GROQ_API_KEY (or provider key)
+Copy-Item config.example.toml config.toml   # Optional local settings override
 ```
 
-**Terminal text REPL (same Core, no mic/TTS):**
+Run voice mode, text REPL, or offline unit tests:
 ```powershell
-.\.venv\Scripts\python.exe -m app.main --text
+.\.venv\Scripts\python.exe -m app.main                              # Voice shell (Alt+B / Alt+X)
+.\.venv\Scripts\python.exe -m app.main --text                       # Terminal text REPL
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v         # Offline test suite
 ```
 
-**Standalone module checks:**
-```powershell
-.\.venv\Scripts\python.exe -m app.voice.recorder
-.\.venv\Scripts\python.exe -m app.voice.stt
-.\.venv\Scripts\python.exe -m app.voice.tts
-```
+---
 
-**Run offline unit tests (no mic, speakers, or API key required):**
-```powershell
-.\.venv\Scripts\python.exe -m unittest discover -s tests -v
-```
-
-## Privacy & Local Data
-- `.env`, `config.toml`, `plan.md`, `*.wav`, `*.db`, and `/memory/` are gitignored via [.gitignore](.gitignore).
-- The microphone is opened **only while recording** (`Alt+B`) and released immediately on stop or cancel.
+## Project Docs
+- [plan.md](plan.md) — Active roadmap, architecture decisions, and upcoming phases.
+- [ENGINEERING_JOURNAL.md](ENGINEERING_JOURNAL.md) — Real locally measured latency benchmarks and engineering impact log.
+- [AGENTS.md](AGENTS.md) — Engineering principles and first-principles development workflow.
